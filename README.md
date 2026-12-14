@@ -184,6 +184,7 @@ For arbitrary REST JSON endpoints, switch to **Custom JSON API** to configure he
 
 ### 4. Local Xiaohongshu & Twitter / X Sessions
 
+- **Sign-in status**: Opening settings, restoring a minimized window and refreshing status do not launch a browser. Saved sessions are checked on use. Choose **Open sign-in page** to sign in manually. Scheduled visits are off by default. Setting a positive `sessionKeepAliveHours` can open platform pages periodically.
 - **No extra browser downloads**: Connects via CDP to your existing Chrome or Edge installation using isolated profile folders (`~/.dsh/web-tools/browser-profiles/<platform>`), keeping cookies strictly on disk inside your local profile.
 - **Xiaohongshu**: Supports sorting (general, latest, likes, comments, collects) and extracts note bodies, images, and loaded comment threads.
 - **Twitter / X**: Extracts full tweets, media, and reply trees when signed in; falls back to public syndication / FxTwitter channels for individual status URLs when signed out or temporarily rate-limited in the browser.

@@ -16,6 +16,7 @@ import type {
   CdpPageLease,
 } from "../src/host/browser/types.ts";
 import type { SpawnedBrowserProcess } from "../src/host/browser/process-manager.ts";
+import { StateStore } from "../src/host/browser/state-store.ts";
 import { ProfileStore } from "../src/host/browser/profile-store.ts";
 
 class FakeCdpClient extends EventEmitter {
@@ -826,4 +827,77 @@ test("XHS login: polling reuses the login tab instead of creating temporary veri
     await sm.dispose();
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
+});
+
+test("manual X login is single-flight and snapshots never reopen a closed browser", async (t) => {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), "dsh-x-login-"));
+  const proc = createFakeProcessManager();
+  const cdp = new FakeCdpClient();
+  const sm = new SessionManager("auto", base, 0, proc.launcher, async () => cdp as any, proc.isPidAlive, proc.killPid);
+  sm.detect = async () => ({ kind: "edge", executablePath: "mock-edge" });
+  t.after(async () => {
+    await sm.dispose();
+    fs.rmSync(base, { recursive: true, force: true });
+  });
+
+  const first = sm.login("x");
+  const second = sm.login("x");
+  assert.equal((await sm.status("x")).runtimeState, "starting");
+  assert.equal((await first).authenticated, true);
+  assert.equal((await second).authenticated, true);
+  assert.equal(proc.activeProcesses.length, 1);
+  assert.equal(cdp.sentCommands.filter(({ method }) => method === "Page.navigate").length, 1);
+
+  assert.ok(!cdp.sentCommands.some(({ method }) => method === "Page.addScriptToEvaluateOnNewDocument"));
+  const before = cdp.sentCommands.length;
+  assert.equal((await sm.status("x")).authenticated, true);
+  assert.equal(cdp.sentCommands.length, before, "live status must not contact the browser");
+  proc.killPid(proc.activeProcesses[0].pid);
+  for (let i = 0; i < 5; i++) {
+    const status = await sm.status("x");
+    assert.equal(status.runtimeState, "stopped");
+    assert.equal(status.sessionEstablished, true);
+    assert.equal(status.authenticated, false);
+  }
+  assert.equal(proc.activeProcesses.length, 0);
+});
+
+test("saved runtime reconnects only for requested operations, never during status checks", async (t) => {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), "dsh-status-reconnect-"));
+  const profiles = new ProfileStore(base);
+  const states = new StateStore(base);
+  const platform = "xiaohongshu";
+  const proc = createFakeProcessManager();
+  const profileDir = profiles.ensureProfileDir(platform);
+  const browser: BrowserInfo = { kind: "edge", executablePath: "mock-edge" };
+  const running = await proc.launcher(browser, profileDir, undefined, true, false);
+  states.saveState(platform, {
+    pid: running.process.pid!, port: running.port, browserKind: browser.kind,
+    profileDir, mode: "interactive", startedAt: running.startedAt,
+  });
+  profiles.saveMetadata(platform, { platform, sessionEstablished: true, lastVerifiedAt: 1 });
+  let connections = 0;
+  let checks = 0;
+  const cdp = new FakeCdpClient();
+  cdp.onBrowserClose = () => proc.killPid(running.process.pid!);
+  const sm = new SessionManager("auto", base, 0, proc.launcher, async () => {
+    connections++;
+    return cdp as any;
+  }, proc.isPidAlive, proc.killPid, async () => { checks++; return true; });
+  sm.detect = async () => browser;
+  t.after(async () => {
+    await sm.dispose();
+    fs.rmSync(base, { recursive: true, force: true });
+  });
+  assert.equal((await sm.status(platform)).authenticated, false);
+  assert.equal(connections, 0);
+  assert.equal(checks, 0);
+  assert.equal(await sm.verifyAuthenticationForOperation(platform, undefined, "interactive"), true);
+  assert.equal(connections, 1);
+  assert.equal(checks, 1);
+  assert.equal(proc.activeProcesses[0].pid, running.process.pid);
+  const before = cdp.sentCommands.length;
+  assert.equal((await sm.status(platform)).authenticated, true);
+  assert.equal(checks, 1, "no temporary verification tab on a warm status request");
+  assert.equal(cdp.sentCommands.length, before);
 });

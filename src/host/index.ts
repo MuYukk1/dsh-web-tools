@@ -710,7 +710,7 @@ export function apply(ctx: WebToolsContext, config?: unknown) {
 
       const sweep = async () => {
         if (disposed) return;
-        const hours = readConfig().sessionKeepAliveHours ?? 8;
+        const hours = readConfig().sessionKeepAliveHours ?? 0;
         if (!Number.isFinite(hours) || hours <= 0) return;
         try {
           const statuses = await sourceRegistry.getPlatformStatuses();
@@ -734,7 +734,7 @@ export function apply(ctx: WebToolsContext, config?: unknown) {
 
       const schedule = () => {
         if (disposed) return;
-        const hours = readConfig().sessionKeepAliveHours ?? 8;
+        const hours = readConfig().sessionKeepAliveHours ?? 0;
         if (!Number.isFinite(hours) || hours <= 0) return;
         timer = setTimeout(async () => {
           await sweep();

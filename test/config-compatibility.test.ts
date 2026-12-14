@@ -52,6 +52,7 @@ test("installConfig DSH 0.1.7+: reads initial config and writes via service.upda
   });
 
   assert.equal(mountedRan, true, "onMounted must run once injected");
+  assert.equal(handle.read().sessionKeepAliveHours, 0, "visible browser visits must be opt-in");
   assert.equal(handle.read().defaultProvider, "tavily", "must retain initialConfig defaultProvider");
   assert.deepEqual(handle.read().fallbackOrder, ["brave", "searxng"]);
   assert.equal(handle.read().providerAttemptTimeoutMs, 15000);

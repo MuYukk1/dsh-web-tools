@@ -68,10 +68,8 @@ export const DEFAULT_SETTINGS = {
   // "fused" runs two providers and merges them with RRF (more coverage, more
   // cost). Default stays "single" so upgrading never silently doubles spend.
   retrievalStrategy: "single" as ToolRetrievalStrategy,
-  // Platform session keep-alive: every N hours, visit the signed-in platform
-  // once in the existing browser profile so the site refreshes its cookies
-  // (小红书 web_session / X auth_token expire when unused). 0 disables it.
-  sessionKeepAliveHours: 8,
+  // Keep-alive visits open visible tabs, so they require an explicit interval.
+  sessionKeepAliveHours: 0,
   // Operator-defined search sources (Issue #9). Kept in their OWN array rather
   // than merged into providerBaseUrls/providerEnabled: a merge would force a
   // migration of every existing profile for no benefit, and custom sources

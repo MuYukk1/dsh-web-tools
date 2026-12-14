@@ -127,59 +127,58 @@ test("quota/describe returns the authoritative snapshot", async () => {
   assert.equal(body.value.quotas.tavily.authoritative, true);
 });
 
-test("platform/status automatically verifies persisted sessions before responding", async () => {
-  const localRegistry = new SpecializedSourceRegistry();
-  let verified = false;
-  const statusOf = (id, name) => ({
-    id,
-    name,
-    enabled: true,
-    runtimeAvailable: true,
-    runtimeState: verified ? "ready" : "stopped",
-    authenticated: verified,
-    sessionEstablished: true,
-  });
+test("restoring settings and polling saved profiles never launches a browser, even after a failed connection", async (t) => {
+  const { SessionManager } = await import("../src/host/browser/session-manager.ts");
+  const { XSource } = await import("../src/host/sources/x.ts");
+  const { XiaohongshuSource } = await import("../src/host/sources/xiaohongshu.ts");
+  const { ProfileStore } = await import("../src/host/browser/profile-store.ts");
+  const { mkdtempSync, rmSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const base = mkdtempSync(join(tmpdir(), "dsh-platform-status-"));
+  t.after(() => rmSync(base, { recursive: true, force: true }));
+  const profiles = new ProfileStore(base);
+  for (const platform of ["x", "xiaohongshu"]) {
+    profiles.saveMetadata(platform, { platform, sessionEstablished: true, lastVerifiedAt: 123 });
+  }
 
-  localRegistry.registerSource({
-    id: "xiaohongshu",
-    name: "小红书",
-    status: async () => statusOf("xiaohongshu", "小红书"),
-    search: async () => ({ items: [] }),
-    fetch: async () => ({}),
+  const launches = [];
+  const runtime = new SessionManager("auto", base, 0, async (_browser, _profile, url) => {
+    launches.push(url);
+    throw new Error("simulate an unavailable browser connection");
   });
-  localRegistry.registerSource({
-    id: "x",
-    name: "Twitter / X",
-    status: async () => statusOf("x", "Twitter / X"),
-    search: async () => ({ items: [] }),
-    fetch: async () => ({}),
-  });
+  runtime.detect = async () => ({ kind: "edge", executablePath: "mock-edge" });
+  const registry = new SpecializedSourceRegistry();
+  registry.registerSource(new XSource(runtime));
+  registry.registerSource(new XiaohongshuSource(runtime));
+  const { server, getHandler } = mockServer();
+  registerRoutes({ webServer: server }, { ...deps, sourceRegistry: registry, nativeRuntime: runtime });
+  async function status() {
+    const { req, res } = fakeReqRes("POST", `${API_PREFIX}/platform/status`, {});
+    await getHandler()(req, res);
+    const body = JSON.parse(res.body);
+    assert.equal(body.ok, true);
+    return body.value.platforms;
+  }
 
-  const verifyCalls = [];
-  const platformDeps = {
-    ...deps,
-    sourceRegistry: localRegistry,
-    nativeRuntime: {
-      verifyAuthenticationForOperation: async (platform, _signal, mode) => {
-        verifyCalls.push({ platform, mode });
-        verified = true;
-        return true;
-      },
-    },
-  };
-  const { server: s, getHandler: g } = mockServer();
-  registerRoutes({ webServer: s, webRuntime: { trustedHosts: [] } }, platformDeps);
+  // Model repeated visibility changes followed by overlapping polls.
+  for (let i = 0; i < 6; i++) await status();
+  const [snapshot] = await Promise.all([status(), status(), status()]);
+  assert.deepEqual(launches, []);
+  for (const platform of ["x", "xiaohongshu"]) {
+    assert.equal(snapshot[platform].authenticated, false);
+    assert.equal(snapshot[platform].sessionEstablished, true);
+    assert.equal(snapshot[platform].runtimeState, "stopped");
+    assert.equal(profiles.loadMetadata(platform).lastVerifiedAt, 123);
+  }
 
-  const { req, res } = fakeReqRes("POST", `${API_PREFIX}/platform/status`, {});
-  await g()(req, res);
-  const body = JSON.parse(res.body);
-  assert.equal(body.ok, true);
-  assert.deepEqual(verifyCalls.sort((a, b) => a.platform.localeCompare(b.platform)), [
-    { platform: "x", mode: "interactive" },
-    { platform: "xiaohongshu", mode: "interactive" },
-  ]);
-  assert.equal(body.value.platforms.x.authenticated, true);
-  assert.equal(body.value.platforms.xiaohongshu.authenticated, true);
+  // Explicit login may launch once. A failed launch must not start a retry loop.
+  const { req, res } = fakeReqRes("POST", `${API_PREFIX}/platform/login`, { platform: "x" });
+  await getHandler()(req, res);
+  await new Promise((resolve) => setImmediate(resolve));
+  await status();
+  await status();
+  assert.deepEqual(launches, ["https://x.com/home"]);
 });
 
 test("test/search reports backend and attempts", async () => {

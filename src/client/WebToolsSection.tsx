@@ -39,7 +39,7 @@ import {
   type VersionCheckView,
   type PlatformStatusResponse,
 } from "./api.ts";
-import { arePlatformStatusesEqual, getPlatformPollIntervalMs } from "./platform-polling.ts";
+import { arePlatformStatusesEqual, getPlatformPollIntervalMs, watchPlatformStatus } from "./platform-polling.ts";
 import { applyRoutingResult, createReadSequencer, routingFields } from "./routing-state.ts";
 import { CURRENT_VERSION } from "../shared/version.ts";
 import { text, surface, state as stateColor, button as buttonColor } from "./theme.ts";
@@ -597,43 +597,14 @@ export function WebToolsSection(props: SectionProps) {
     void loadQuotas();
     void api.versionCheck().then(setVersionInfo).catch(() => {});
 
-    let timer: NodeJS.Timeout | undefined;
-    const scheduleNextPoll = () => {
-      if (!mounted.current) return;
-      const isVisible = typeof document === "undefined" || document.visibilityState === "visible";
-      const interval = getPlatformPollIntervalMs(isVisible, platformStateRef.current);
-      if (interval > 0) {
-        timer = setTimeout(async () => {
-          await loadPlatformStatus();
-          scheduleNextPoll();
-        }, interval);
-      }
-    };
-
-    scheduleNextPoll();
-
-    const onVisibilityChange = () => {
-      if (document.visibilityState === "visible") {
-        void loadPlatformStatus();
-        if (timer) clearTimeout(timer);
-        scheduleNextPoll();
-      } else {
-        if (timer) clearTimeout(timer);
-      }
-    };
-
-    if (typeof document !== "undefined") {
-      document.addEventListener("visibilitychange", onVisibilityChange);
-    }
-
-    return () => {
-      if (timer) clearTimeout(timer);
-      if (typeof document !== "undefined") {
-        document.removeEventListener("visibilitychange", onVisibilityChange);
-      }
-      mounted.current = false;
-    };
+    return () => { mounted.current = false; };
   }, []);
+
+  const platformPollMs = getPlatformPollIntervalMs(true, platformState);
+  useEffect(() => {
+    if (typeof document === "undefined") return;
+    return watchPlatformStatus(document, platformPollMs, loadPlatformStatus);
+  }, [platformPollMs]);
 
   if (!config) {
     return (
@@ -870,6 +841,55 @@ export function WebToolsSection(props: SectionProps) {
   const showPreferredFor = (name: string) =>
     (config.searchRoutingPolicy ?? "ordered") === "ordered" && name === config.defaultProvider;
 
+  const renderPlatformRow = (id: "xiaohongshu" | "x") => {
+    const enabled = config.platformEnabled?.[id] ?? true;
+    const status = platformState?.platforms[id];
+    const pending = status?.runtimeState === "starting";
+    const saved = status?.sessionEstablished;
+    const title = t(id === "x" ? "xTitle" : "xiaohongshuTitle");
+    const account = id === "x" ? status?.account?.handle : status?.account?.name;
+    const subtitle = !enabled ? t("platformDisabled")
+      : pending ? t("platformVerifying")
+      : status?.authenticated ? `${t("platformAccountPrefix")}${account ?? t("platformConnected")}`
+      : saved ? t("platformSaved")
+      : t("platformNotLoggedIn");
+    return (
+      <SettingsRow
+        icon={
+          <div style={{ width: 22, height: 22, borderRadius: 6, background: id === "x" ? "#000" : "#ff2442", color: "#fff", display: "inline-flex", alignItems: "center", justifyContent: "center", fontSize: 11, fontWeight: "bold" }}>
+            {id === "x" ? "𝕏" : "红"}
+          </div>
+        }
+        title={title}
+        subtitle={subtitle}
+        trailing={
+          <div style={{ display: "inline-flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
+            {enabled && (pending ? (
+              <StateDot state="ongoing" size={6} />
+            ) : (
+              <>
+                {status?.authenticated ? (
+                  <StateDot state="done" size={6} />
+                ) : (
+                  <Button size="sm" variant="outline" onClick={() => void loginPlatform(id)}>
+                    {t(saved ? "platformOpenLogin" : "loginButton")}
+                  </Button>
+                )}
+                {(saved || status?.authenticated) && (
+                  <Button size="sm" variant="ghost" onClick={() => void resetPlatformSession(id)}>
+                    {t("clearSessionButton")}
+                  </Button>
+                )}
+              </>
+            ))}
+            <Switch checked={enabled} onChange={(v) => togglePlatform(id, v)} label={title} />
+          </div>
+        }
+        isLast={id === "x"}
+      />
+    );
+  };
+
   const detailProvider = detailFor !== null ? providerOf(detailFor) : undefined;
 
   return (
@@ -1046,110 +1066,8 @@ export function WebToolsSection(props: SectionProps) {
       {/* 平台搜索源 (Platform Sources) */}
       <section>
         <SettingsGroup title={t("platformSourcesTitle")}>
-          {/* Xiaohongshu Row */}
-          <SettingsRow
-            icon={
-              <div style={{ width: 22, height: 22, borderRadius: 6, background: "#ff2442", color: "#fff", display: "inline-flex", alignItems: "center", justifyContent: "center", fontSize: 11, fontWeight: "bold" }}>
-                红
-              </div>
-            }
-            title={t("xiaohongshuTitle")}
-            subtitle={
-              (config.platformEnabled?.xiaohongshu ?? true) === false
-                ? t("platformDisabled")
-                : platformState?.platforms?.xiaohongshu?.authenticated
-                  ? `${t("platformAccountPrefix")}${platformState.platforms.xiaohongshu.account?.name ?? t("platformConnected")}`
-                  : platformState?.platforms?.xiaohongshu?.sessionEstablished
-                    ? t("platformVerifying")
-                    : t("platformNotLoggedIn")
-            }
-            trailing={
-              <div style={{ display: "inline-flex", alignItems: "center", gap: 10 }}>
-                {(config.platformEnabled?.xiaohongshu ?? true) && (
-                  platformState?.platforms?.xiaohongshu?.authenticated ? (
-                    <>
-                      <StateDot state="done" size={6} />
-                      <Button
-                        size="sm"
-                        variant="ghost"
-                        onClick={() => void resetPlatformSession("xiaohongshu")}
-                      >
-                        {t("clearSessionButton")}
-                      </Button>
-                    </>
-                  ) : platformState?.platforms?.xiaohongshu?.sessionEstablished ? (
-                    <StateDot state="ongoing" size={6} />
-                  ) : (
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      onClick={() => void loginPlatform("xiaohongshu")}
-                    >
-                      {t("loginButton")}
-                    </Button>
-                  )
-                )}
-                <Switch
-                  checked={config.platformEnabled?.xiaohongshu ?? true}
-                  onChange={(v) => togglePlatform("xiaohongshu", v)}
-                  label={t("xiaohongshuTitle")}
-                />
-              </div>
-            }
-          />
-
-          {/* Twitter / X Row */}
-          <SettingsRow
-            icon={
-              <div style={{ width: 22, height: 22, borderRadius: 6, background: "#000", color: "#fff", display: "inline-flex", alignItems: "center", justifyContent: "center", fontSize: 11, fontWeight: "bold" }}>
-                𝕏
-              </div>
-            }
-            title={t("xTitle")}
-            subtitle={
-              (config.platformEnabled?.x ?? true) === false
-                ? t("platformDisabled")
-                : platformState?.platforms?.x?.authenticated
-                  ? `${t("platformAccountPrefix")}${platformState.platforms.x.account?.handle ?? t("platformConnected")}`
-                  : platformState?.platforms?.x?.sessionEstablished
-                    ? t("platformVerifying")
-                    : t("platformNotLoggedIn")
-            }
-            trailing={
-              <div style={{ display: "inline-flex", alignItems: "center", gap: 10 }}>
-                {(config.platformEnabled?.x ?? true) && (
-                  platformState?.platforms?.x?.authenticated ? (
-                    <>
-                      <StateDot state="done" size={6} />
-                      <Button
-                        size="sm"
-                        variant="ghost"
-                        onClick={() => void resetPlatformSession("x")}
-                      >
-                        {t("clearSessionButton")}
-                      </Button>
-                    </>
-                  ) : platformState?.platforms?.x?.sessionEstablished ? (
-                    <StateDot state="ongoing" size={6} />
-                  ) : (
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      onClick={() => void loginPlatform("x")}
-                    >
-                      {t("loginButton")}
-                    </Button>
-                  )
-                )}
-                <Switch
-                  checked={config.platformEnabled?.x ?? true}
-                  onChange={(v) => togglePlatform("x", v)}
-                  label={t("xTitle")}
-                />
-              </div>
-            }
-            isLast
-          />
+          {renderPlatformRow("xiaohongshu")}
+          {renderPlatformRow("x")}
         </SettingsGroup>
         <div style={{ marginTop: 6, padding: "0 4px", fontSize: 12, lineHeight: 1.5, color: stateColor.warning }}>
           {t("platformRiskNotice")}

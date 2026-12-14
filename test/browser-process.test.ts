@@ -12,12 +12,13 @@ test("ProcessManager: safe args enforce security invariants, start-minimized and
   assert.ok(argsHeadless.includes("--headless=new"));
   assert.ok(!argsHeadless.includes("--start-minimized"));
 
+  const argsVisible = buildSafeLaunchArgs("C:\\profiles\\xhs", 9222, "https://x.com/home");
   // Check forbidden dangerous flags
-  for (const args of [argsMinimized, argsHeadless]) {
+  for (const args of [argsVisible, argsMinimized, argsHeadless]) {
     assert.ok(args.includes("--user-data-dir=C:\\profiles\\xhs"));
     assert.ok(args.includes("--remote-debugging-address=127.0.0.1"));
     assert.ok(args.includes("--remote-debugging-port=9222"));
-    assert.ok(args.includes("--disable-blink-features=AutomationControlled"));
+    assert.ok(!args.some((arg) => arg.startsWith("--disable-blink-features") || arg.includes("AutomationControlled")));
     assert.ok(!args.some((a) => a.includes("--disable-web-security")));
     assert.ok(!args.some((a) => a.includes("--no-sandbox")));
     assert.ok(!args.some((a) => a.includes("--remote-allow-origins=*")));

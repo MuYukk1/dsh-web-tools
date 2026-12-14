@@ -26,8 +26,12 @@ export declare class SessionManager implements NativeBrowserRuntime {
     verifyAuthenticationForOperation(platform: BrowserPlatform, signal?: AbortSignal, mode?: BrowserRunMode): Promise<boolean>;
     private internalCheckAuth;
     private hasRequiredCookies;
+    private recordAuth;
+    /** Passive snapshot. Even a live check can open a temporary platform tab.
+     * Only login and real operations may acquire a browser or verify a profile. */
     status(platform: BrowserPlatform): Promise<BrowserSessionStatus>;
     login(platform: BrowserPlatform, signal?: AbortSignal): Promise<BrowserSessionStatus>;
+    private runLogin;
     private prepareInteractiveLogin;
     openPage(platform: BrowserPlatform, url: string, signal?: AbortSignal, mode?: BrowserRunMode): Promise<CdpPageLease>;
     createPage(platform: BrowserPlatform, signal?: AbortSignal, mode?: BrowserRunMode): Promise<CdpPageLease>;
@@ -46,6 +50,7 @@ export declare class SessionManager implements NativeBrowserRuntime {
     private releaseLease;
     private scheduleIdleTimer;
     private acquireSession;
+    private trackSession;
     private internalStop;
     stop(platform: BrowserPlatform): Promise<void>;
     resetSession(platform: BrowserPlatform): Promise<void>;

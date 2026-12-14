@@ -41,6 +41,7 @@ interface RunningSession {
   mode: BrowserRunMode;
   startedAt: number;
   process?: import("node:child_process").ChildProcess;
+  lastAuth?: { authenticated: boolean; verifiedAt: number };
 }
 
 type PlatformLifecycleState =
@@ -55,6 +56,7 @@ interface PlatformLifecycleRecord {
   platform: BrowserPlatform;
   state: PlatformLifecycleState;
   session?: RunningSession;
+  login?: Promise<BrowserSessionStatus>;
   targetMode?: BrowserRunMode;
   activeLeases: number;
   // Target ids of pages currently held by an active lease (search / detail
@@ -161,7 +163,9 @@ export class SessionManager implements NativeBrowserRuntime {
 
   async checkAuthentication(platform: BrowserPlatform): Promise<boolean> {
     const session = await this.acquireSession(platform, "headless", undefined, undefined);
-    return this.internalCheckAuth(session);
+    const authenticated = await this.internalCheckAuth(session);
+    this.recordAuth(session, authenticated);
+    return authenticated;
   }
 
   async verifyAuthenticationForOperation(
@@ -177,20 +181,14 @@ export class SessionManager implements NativeBrowserRuntime {
       const session = await this.acquireSession(platform, mode, undefined, signal);
       let isAuth = await this.internalCheckAuth(session, signal);
       if (!isAuth && !signal?.aborted) {
-        // A browser that was just launched (status probes and the first search
-        // after a restart both do this) can answer the very first probe before
+        // A browser launched for an operation can answer the first probe before
         // its first page has settled, which reads as "signed out" for a profile
         // that is perfectly valid. One settle retry separates "cold" from
         // "really logged out" — a truly signed-out profile fails both.
         await new Promise((resolve) => setTimeout(resolve, 1200));
         if (!signal?.aborted) isAuth = await this.internalCheckAuth(session, signal);
       }
-      this.profileStore.saveMetadata(platform, {
-        platform,
-        sessionEstablished: isAuth,
-        browserKind: session.browser.kind,
-        lastVerifiedAt: Date.now(),
-      });
+      if (!signal?.aborted) this.recordAuth(session, isAuth);
       return isAuth;
     } catch {
       return false;
@@ -233,6 +231,21 @@ export class SessionManager implements NativeBrowserRuntime {
     }
   }
 
+  private recordAuth(session: RunningSession, authenticated: boolean): void {
+    // A late result from a closed browser cannot authenticate its successor.
+    if (this.getRecord(session.platform).session !== session) return;
+    const verifiedAt = Date.now();
+    session.lastAuth = { authenticated, verifiedAt };
+    this.profileStore.saveMetadata(session.platform, {
+      platform: session.platform,
+      sessionEstablished: authenticated,
+      browserKind: session.browser.kind,
+      lastVerifiedAt: verifiedAt,
+    });
+  }
+
+  /** Passive snapshot. Even a live check can open a temporary platform tab.
+   * Only login and real operations may acquire a browser or verify a profile. */
   async status(platform: BrowserPlatform): Promise<BrowserSessionStatus> {
     const browser = await this.detect();
     if (!browser) {
@@ -244,106 +257,34 @@ export class SessionManager implements NativeBrowserRuntime {
         authenticated: false,
       };
     }
-
-    const rec = this.getRecord(platform);
-    if (rec.session) {
-      const auth = await this.internalCheckAuth(rec.session);
-      this.profileStore.saveMetadata(platform, {
-        platform,
-        sessionEstablished: auth,
-        browserKind: rec.session.browser.kind,
-        lastVerifiedAt: Date.now(),
-      });
-      return {
-        platform,
-        runtimeAvailable: true,
-        runtimeState: "ready",
-        browser: rec.session.browser,
-        mode: rec.session.mode,
-        authState: auth ? "authenticated" : "signed-out",
-        authenticated: auth,
-        sessionEstablished: auth,
-        verifiedAt: Date.now(),
-      };
-    }
-
-    // Check stored runtime.json for already running process
-    const stored = this.stateStore.loadState(platform);
-    if (stored && this.isPidAliveFn(stored.pid)) {
-      try {
-        const cdp = await this.cdpFactory(stored.port);
-        const tempSession: RunningSession = {
-          platform,
-          browser: { kind: stored.browserKind, executablePath: browser.executablePath },
-          port: stored.port,
-          pid: stored.pid,
-          cdp,
-          profileDir: stored.profileDir,
-          mode: stored.mode,
-          startedAt: stored.startedAt,
-        };
-        cdp.onClose(() => {
-          if (rec.session?.cdp === cdp) {
-            rec.session = undefined;
-            rec.state = "stopped";
-            this.stateStore.clearState(platform);
-          }
-        });
-        const authenticated = await this.internalCheckAuth(tempSession);
-        this.profileStore.saveMetadata(platform, {
-          platform,
-          sessionEstablished: authenticated,
-          browserKind: tempSession.browser.kind,
-          lastVerifiedAt: Date.now(),
-        });
-        rec.session = tempSession;
-        rec.state = "ready";
-        this.scheduleIdleTimer(rec);
-        return {
-          platform,
-          runtimeAvailable: true,
-          runtimeState: "ready",
-          browser,
-          mode: tempSession.mode,
-          authState: authenticated ? "authenticated" : "signed-out",
-          authenticated,
-          sessionEstablished: authenticated,
-          verifiedAt: Date.now(),
-        };
-      } catch {
-        this.stateStore.clearState(platform);
-      }
-    }
-
-    // Check profile metadata: did user establish session previously?
+    const rec = this.records.get(platform);
+    const session = rec?.session;
+    const lastAuth = session?.lastAuth;
     const meta = this.profileStore.loadMetadata(platform);
-    if (meta && meta.sessionEstablished) {
-      // Persisted metadata only proves that this profile established a session
-      // before. Without a running browser, live usability is unknown even when
-      // the previous verification was recent; the status route will probe it.
-      return {
-        platform,
-        runtimeAvailable: true,
-        runtimeState: "stopped",
-        browser,
-        authState: "unknown",
-        authenticated: false,
-        sessionEstablished: true,
-        verifiedAt: meta.lastVerifiedAt,
-      };
-    }
-
+    const saved = lastAuth?.authenticated ?? meta?.sessionEstablished ?? false;
+    const pending = !!rec?.login || rec?.state === "starting" || rec?.state === "transitioning";
+    const authenticated = !pending && lastAuth?.authenticated === true;
     return {
       platform,
       runtimeAvailable: true,
-      runtimeState: "stopped",
+      runtimeState: pending ? "starting" : session ? "ready" : rec?.state === "error" ? "error" : "stopped",
       browser,
-      authState: "signed-out",
-      authenticated: false,
+      mode: session?.mode,
+      authState: pending ? "login-pending" : authenticated ? "authenticated" : saved ? "unknown" : "signed-out",
+      authenticated,
+      sessionEstablished: saved,
+      verifiedAt: lastAuth?.verifiedAt ?? meta?.lastVerifiedAt,
     };
   }
 
-  async login(
+  login(platform: BrowserPlatform, signal?: AbortSignal): Promise<BrowserSessionStatus> {
+    const rec = this.getRecord(platform);
+    // Coalesce double clicks and requests from multiple settings views.
+    rec.login ??= this.runLogin(platform, signal).finally(() => { rec.login = undefined; });
+    return rec.login;
+  }
+
+  private async runLogin(
     platform: BrowserPlatform,
     signal?: AbortSignal,
   ): Promise<BrowserSessionStatus> {
@@ -363,12 +304,7 @@ export class SessionManager implements NativeBrowserRuntime {
 
       // A new login attempt disarms stale metadata immediately. It becomes
       // established again only after cookies and live page usability agree.
-      this.profileStore.saveMetadata(platform, {
-        platform,
-        sessionEstablished: false,
-        browserKind: session.browser.kind,
-        lastVerifiedAt: Date.now(),
-      });
+      this.recordAuth(session, false);
 
       loginPage = await this.prepareInteractiveLogin(session, config.initialUrl, signal);
       if (platform === "xiaohongshu" && !loginPage) {
@@ -386,6 +322,7 @@ export class SessionManager implements NativeBrowserRuntime {
 
       while (Date.now() - start < timeoutMs) {
         if (signal?.aborted || this.disposed) throw new Error("Login aborted by user");
+        if (rec.session !== session) throw new Error("Login browser closed");
         const hasCookies = await this.hasRequiredCookies(session);
         if (platform === "xiaohongshu") {
           try {
@@ -402,12 +339,7 @@ export class SessionManager implements NativeBrowserRuntime {
           authenticated = hasCookies;
         }
         if (authenticated) {
-          this.profileStore.saveMetadata(platform, {
-            platform,
-            sessionEstablished: true,
-            browserKind: session.browser.kind,
-            lastVerifiedAt: Date.now(),
-          });
+          this.recordAuth(session, true);
           // Minimize window after login success
           try {
             const targets = await session.cdp.send<{
@@ -713,6 +645,10 @@ export class SessionManager implements NativeBrowserRuntime {
     initialUrl?: string,
     signal?: AbortSignal,
   ): Promise<RunningSession> {
+    // A background worker must not replace the interactive browser while
+    // the user is signing in. Wait outside the queue so stop() can still run.
+    const login = this.records.get(platform)?.login;
+    if (desiredMode === "headless" && login) await login;
     return this.enqueue(platform, async () => {
       if (this.disposed) throw new Error("NativeBrowserRuntime is disposed");
       if (signal?.aborted) throw new Error("Operation aborted");
@@ -744,9 +680,26 @@ export class SessionManager implements NativeBrowserRuntime {
       const config = PLATFORM_AUTH_CONFIG[platform];
       const startUrl = initialUrl || (isVisible ? config.initialUrl : undefined);
 
-      // Clean up any stale recorded process from a prior run before spawning
+      // Reconnect only for an explicit operation. A settings snapshot must
+      // never take ownership of a running browser or start its idle timer.
       const stored = this.stateStore.loadState(platform);
-      if (stored && stored.pid && this.isPidAliveFn(stored.pid)) {
+      if (stored?.pid && this.isPidAliveFn(stored.pid)) {
+        if (stored.profileDir === profileDir && stored.mode === desiredMode && stored.browserKind === browser.kind) {
+          let cdp: CdpClient;
+          try {
+            cdp = await this.cdpFactory(stored.port, signal);
+          } catch (error) {
+            rec.state = "error";
+            // Launching the same profile again could open another visible tab.
+            throw error;
+          }
+          if (this.disposed || rec.pendingCancel || signal?.aborted) {
+            cdp.close();
+            rec.state = "stopped";
+            throw new Error("Session acquisition cancelled");
+          }
+          return this.trackSession(rec, { ...stored, platform, browser, cdp });
+        }
         this.killPidFn(stored.pid);
         this.stateStore.clearState(platform);
       }
@@ -813,14 +766,6 @@ export class SessionManager implements NativeBrowserRuntime {
         process: spawned.process,
       };
 
-      cdp.onClose(() => {
-        if (rec.session?.cdp === cdp) {
-          rec.session = undefined;
-          rec.state = "stopped";
-          this.stateStore.clearState(platform);
-        }
-      });
-
       const state: RunningBrowserState = {
         pid: spawned.process.pid || 0,
         port: spawned.port,
@@ -831,21 +776,23 @@ export class SessionManager implements NativeBrowserRuntime {
       };
       this.stateStore.saveState(platform, state);
 
-      spawned.process.on("exit", () => {
-        if (rec.session?.process === spawned.process) {
-          rec.session = undefined;
-          rec.state = "stopped";
-          this.stateStore.clearState(platform);
-        }
-      });
-
-      rec.session = session;
-      rec.state = "ready";
-      if (rec.activeLeases === 0) {
-        this.scheduleIdleTimer(rec);
-      }
-      return session;
+      return this.trackSession(rec, session);
     });
+  }
+
+  private trackSession(rec: PlatformLifecycleRecord, session: RunningSession): RunningSession {
+    const onClose = () => {
+      if (rec.session !== session) return;
+      rec.session = undefined;
+      rec.state = "stopped";
+      this.stateStore.clearState(session.platform);
+    };
+    rec.session = session;
+    rec.state = "ready";
+    session.cdp.onClose(onClose);
+    session.process?.on("exit", onClose);
+    if (rec.activeLeases === 0) this.scheduleIdleTimer(rec);
+    return session;
   }
 
   private async internalStop(rec: PlatformLifecycleRecord): Promise<void> {

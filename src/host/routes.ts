@@ -43,41 +43,9 @@ import type { SpecializedSourceRegistry } from "./sources/registry.ts";
 import type { PlatformStatusResponse, BrowserPlatformStatusView } from "../shared/platform-types.ts";
 
 async function handlePlatformStatus(deps: RouteDeps): Promise<PlatformStatusResponse> {
-  let statuses = await deps.sourceRegistry.getPlatformStatuses();
-
-  // A persisted dedicated profile means the user has completed login before,
-  // but cold-start metadata is not authentication proof. Verify it in the
-  // background runtime before returning status so the UI never asks the user
-  // to manually validate an existing session.
-  const needsVerification = statuses.filter(
-    (status) => status.sessionEstablished && !status.authenticated,
-  );
-  if (needsVerification.length > 0) {
-    const results = await Promise.allSettled(
-      needsVerification.map(async (status) => {
-        // Both platforms run their operations in the visible (minimized) browser:
-        // x.com refuses to hydrate the app under --headless=new, which made the
-        // status probe disagree with what the user sees in the window.
-        const isAuth = await deps.nativeRuntime.verifyAuthenticationForOperation(
-          status.id,
-          undefined,
-          "interactive",
-        );
-        return { id: status.id, isAuth };
-      }),
-    );
-    // Reload statuses after verification
-    statuses = await deps.sourceRegistry.getPlatformStatuses();
-    // For any platform that was verified true in this flight, ensure status reflects authenticated
-    for (const res of results) {
-      if (res.status === "fulfilled" && res.value.isAuth) {
-        const target = statuses.find((s) => s.id === res.value.id);
-        if (target) {
-          target.authenticated = true;
-        }
-      }
-    }
-  }
+  // Mount, polling and visibility restoration all hit this endpoint. A saved
+  // profile is not permission to launch a browser or navigate a tab.
+  const statuses = await deps.sourceRegistry.getPlatformStatuses();
   const platforms = {} as Record<BrowserPlatform, BrowserPlatformStatusView>;
   for (const s of statuses) {
     platforms[s.id] = {

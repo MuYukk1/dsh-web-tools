@@ -1,15 +1,18 @@
 {
   "name": "dsh-web-tools",
-  "version": "0.4.1",
-  "description": "Multi-provider Web Search & Fetch for DeepSeek Harness — 9 deeply adapted providers, SearchHints, resilient fallback, and native X / Xiaohongshu retrieval",
+  "version": "0.5.2",
+  "engines": {
+    "dsh": ">=0.1.0-rc.6 <0.4.0-0"
+  },
+  "description": "Multi-provider Web Search & Fetch for DeepSeek Harness — 10 deeply adapted providers, SearchHints, resilient fallback, and native X / Xiaohongshu retrieval",
   "icon": "assets/logo-icon.png",
   "author": "A3Boy",
   "license": "MIT",
   "type": "module",
-  "engines": {
-    "dsh": ">=0.1.0-rc.6 <0.3.0-0"
-  },
   "main": "./lib/host/index.js",
+  "bin": {
+    "dsh-web-tools-mcp": "./bin/mcp-server.js"
+  },
   "exports": {
     ".": {
       "types": "./lib/host/index.d.ts",
@@ -19,10 +22,15 @@
       "types": "./lib/client/index.d.ts",
       "default": "./lib/client.js"
     },
+    "./mcp": {
+      "types": "./lib/mcp/server.d.ts",
+      "default": "./lib/mcp/server.js"
+    },
     "./locale/*": "./locale/*",
     "./package.json": "./package.json"
   },
   "files": [
+    "bin",
     "lib",
     "assets/logo-icon.png",
     "locale",
@@ -30,6 +38,8 @@
     "screenshots.json",
     "README.md",
     "README.zh-CN.md",
+    "CHANGELOG.md",
+    "CHANGELOG.zh-CN.md",
     "LICENSE",
     "CONTRIBUTING.md"
   ],
@@ -49,23 +59,24 @@
     }
   },
   "dependencies": {
-    "defuddle": "^0.19.3",
-    "linkedom": "^0.18.13",
-    "undici": "^6.26.0",
-    "ws": "^8.18.0"
+    "defuddle": "^0.19.6",
+    "linkedom": "^0.18.15",
+    "undici": "^7.30.5",
+    "ws": "^8.18.2"
   },
   "peerDependencies": {
     "@deepseek-ai/cordis": "^4.0.1",
-    "@deepseek-ai/dsh-api-remotes": "^0.1.0-rc.6 || ^0.2.0-0 || ^0.2.1-0 || ^0.2.2-0",
-    "@deepseek-ai/dsh-client-connection": "^0.1.0-rc.6 || ^0.2.0-0 || ^0.2.1-0 || ^0.2.2-0",
-    "@deepseek-ai/dsh-client-locale": "^0.1.0-rc.6 || ^0.2.0-0 || ^0.2.1-0 || ^0.2.2-0",
-    "@deepseek-ai/dsh-client-ui-primitives": "^0.1.0-rc.6 || ^0.2.0-0 || ^0.2.1-0 || ^0.2.2-0",
-    "@deepseek-ai/dsh-client-ui-settings": "^0.1.0-rc.6 || ^0.2.0-0 || ^0.2.1-0 || ^0.2.2-0",
-    "@deepseek-ai/dsh-client-ui-slots": "^0.1.0-rc.6 || ^0.2.0-0 || ^0.2.1-0 || ^0.2.2-0",
-    "@deepseek-ai/dsh-credentials": "^0.1.0-rc.6 || ^0.2.0-0 || ^0.2.1-0 || ^0.2.2-0",
-    "@deepseek-ai/dsh-llm": "^0.1.0-rc.6 || ^0.2.0-0 || ^0.2.1-0 || ^0.2.2-0",
-    "@deepseek-ai/dsh-settings": "^0.1.0-rc.6 || ^0.2.0-0 || ^0.2.1-0 || ^0.2.2-0",
-    "@deepseek-ai/dsh-web": "^0.1.0-rc.6 || ^0.2.0-0 || ^0.2.1-0 || ^0.2.2-0",
+    "@deepseek-ai/dsh-api-remotes": "^0.1.0-rc.6 || ^0.2.0-0 || ^0.2.1-0 || ^0.2.2-0 || ^0.3.0-0",
+    "@deepseek-ai/dsh-client-connection": "^0.1.0-rc.6 || ^0.2.0-0 || ^0.2.1-0 || ^0.2.2-0 || ^0.3.0-0",
+    "@deepseek-ai/dsh-client-locale": "^0.1.0-rc.6 || ^0.2.0-0 || ^0.2.1-0 || ^0.2.2-0 || ^0.3.0-0",
+    "@deepseek-ai/dsh-client-ui-primitives": "^0.1.0-rc.6 || ^0.2.0-0 || ^0.2.1-0 || ^0.2.2-0 || ^0.3.0-0",
+    "@deepseek-ai/dsh-client-ui-settings": "^0.1.0-rc.6 || ^0.2.0-0 || ^0.2.1-0 || ^0.2.2-0 || ^0.3.0-0",
+    "@deepseek-ai/dsh-client-ui-slots": "^0.1.0-rc.6 || ^0.2.0-0 || ^0.2.1-0 || ^0.2.2-0 || ^0.3.0-0",
+    "@deepseek-ai/dsh-credentials": "^0.1.0-rc.6 || ^0.2.0-0 || ^0.2.1-0 || ^0.2.2-0 || ^0.3.0-0",
+    "@deepseek-ai/dsh-llm": "^0.1.0-rc.6 || ^0.2.0-0 || ^0.2.1-0 || ^0.2.2-0 || ^0.3.0-0",
+    "@deepseek-ai/dsh-settings": "^0.1.0-rc.6 || ^0.2.0-0 || ^0.2.1-0 || ^0.2.2-0 || ^0.3.0-0",
+    "@deepseek-ai/dsh-tools": "^0.1.0-rc.6 || ^0.2.0-0 || ^0.2.1-0 || ^0.2.2-0 || ^0.3.0-0",
+    "@deepseek-ai/dsh-web": "^0.1.0-rc.6 || ^0.2.0-0 || ^0.2.1-0 || ^0.2.2-0 || ^0.3.0-0",
     "@deepseek-ai/schemastery": "^3.18.1",
     "react": "^18.2.0"
   },
@@ -74,26 +85,21 @@
     "prepack": "npm run build",
     "bundle": "tsdown",
     "test": "node --experimental-strip-types --test test/*.test.ts test/*.test.mjs test/*.smoke.mjs src/host/logic.test.ts",
+    "bench": "node --experimental-strip-types bench/run-eval.ts",
+    "bench:m4": "node --experimental-strip-types --no-warnings bench/m4/run.ts",
+    "bench:m4:fetch": "node --experimental-strip-types --no-warnings bench/m4/fetch-fixtures.ts",
     "smoke": "node --experimental-strip-types --test test/*.test.ts test/*.test.mjs test/*.smoke.mjs src/host/logic.test.ts",
     "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.client.json --noEmit"
   },
   "devDependencies": {
-    "@deepseek-ai/cordis": "~4.1.0",
-    "@deepseek-ai/dsh-api-remotes": "0.2.2-rc.3",
-    "@deepseek-ai/dsh-client-connection": "0.2.2-rc.3",
-    "@deepseek-ai/dsh-client-locale": "0.2.2-rc.3",
-    "@deepseek-ai/dsh-client-ui-primitives": "0.2.2-rc.3",
-    "@deepseek-ai/dsh-client-ui-settings": "0.2.2-rc.3",
-    "@deepseek-ai/dsh-client-ui-slots": "0.2.2-rc.3",
-    "@deepseek-ai/dsh-credentials": "0.2.2-rc.3",
-    "@deepseek-ai/dsh-llm": "0.2.2-rc.3",
-    "@deepseek-ai/dsh-settings": "0.2.2-rc.3",
-    "@deepseek-ai/dsh-web": "0.2.2-rc.3",
-    "@deepseek-ai/schemastery": "~3.19.0",
+    "@deepseek-ai/dsh-session-data": "0.3.0-rc.2",
+    "@deepseek-ai/dsh-session-store": "0.3.0-rc.2",
+    "@deepseek-ai/dsh-system-prompt": "0.3.0-rc.2",
+    "@deepseek-ai/dsh-tool-registry-native": "0.3.0-rc.2",
+    "@deepseek-ai/dsh-tool-web": "0.3.0-rc.2",
     "@types/node": "^22.10.0",
     "@types/react": "~18.3.31",
     "@types/ws": "^8.5.14",
-    "react": "^18.2.0",
     "semver": "^7.8.5",
     "tsdown": "^0.22.14",
     "typescript": "^5.9.3"

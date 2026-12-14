@@ -79,6 +79,7 @@ export function countryDirectiveNotice(hints: SearchHints): string | undefined {
   const written = directive.raw ? `"${directive.raw}"` : "(empty)";
   return (
     `Note: ignored unrecognised country directive ${written} — expected an ISO 3166-1 alpha-2 code ` +
-    `such as "de", or an English country name such as "germany". The search ran without a country filter.`
+    `such as "de", or an English country name such as "germany". ` +
+    (hints.locale?.country ? `Inferred country: ${hints.locale.country}.` : "The search ran without a country filter.")
   );
 }

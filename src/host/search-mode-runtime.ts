@@ -11,11 +11,8 @@
  * listeners): every agent-scoped listener is registered on that agent's scope
  * context inside `agent/created`, so `@deepseek-ai/dsh-scope` dispatches only
  * the matching agent's events to it.
- *   - `agent/pre-step` (waterfall): freeze the per-turn flag and, on step 1,
- *     inject one plugin-source UserMessage (official `createUserMessage`).
- *     A `required` turn restates the obligation every turn; `auto` and `off`
- *     announce once per session and again only after a mode change or a
- *     rebuilt transcript (`agent/created` with source `clear` / `compact`).
+ *   - `agent/pre-step` (waterfall): freeze the per-turn flag and inject one
+ *     plugin-source UserMessage (official `createUserMessage`) on step 1.
  *   - `tools/result` (emit): receipt that a web_search or web_fetch ran.
  *     Completion — even a total provider failure — counts as "tried"; that is
  *     the requirement.
@@ -105,8 +102,8 @@ export const REQUIRED_SEARCH_CORRECTION_TEXT =
  */
 export class SearchModeRuntime {
   private readonly modes = new Map<string, SearchMode>();
+  private readonly explicitModes = new Set<string>();
   private readonly turns = new Map<string, TurnState>();
-  private readonly announced = new Map<string, SearchMode>();
   private readonly searchAvailable: () => boolean;
 
   constructor(searchAvailable: () => boolean = () => true) {
@@ -118,31 +115,19 @@ export class SearchModeRuntime {
   }
 
   setMode(sessionId: string, mode: SearchMode): void {
+    this.explicitModes.add(sessionId);
     if (mode === "auto") this.modes.delete(sessionId);
     else this.modes.set(sessionId, mode);
   }
 
   /**
-   * The mode whose one-shot notice was already injected into this session, or
-   * undefined when nothing has been announced yet. Drives
-   * {@link shouldAnnounceMode} so a standing state is not restated every turn.
+   * Seed the session's mode from durable session history when an agent is
+   * created/resumed, unless the user already set a mode explicitly in memory.
    */
-  announcedMode(sessionId: string): SearchMode | undefined {
-    return this.announced.get(sessionId);
-  }
-
-  /** Record that this session's transcript now carries the mode's notice. */
-  markAnnounced(sessionId: string, mode: SearchMode): void {
-    this.announced.set(sessionId, mode);
-  }
-
-  /**
-   * Forget what was announced so the next turn restates the policy. Called when
-   * the transcript is rebuilt (`clear` / `compact`): the earlier notice may no
-   * longer be in the model's context.
-   */
-  resetAnnouncement(sessionId: string): void {
-    this.announced.delete(sessionId);
+  restoreModeIfUnset(sessionId: string, mode: SearchMode | undefined): void {
+    if (!mode || this.explicitModes.has(sessionId)) return;
+    if (mode === "auto") this.modes.delete(sessionId);
+    else this.modes.set(sessionId, mode);
   }
 
   /** True when this session has web search switched OFF. */
@@ -208,25 +193,11 @@ export class SearchModeRuntime {
     return this.turns.get(sessionId);
   }
 
-  /**
-   * Drop the per-turn bookkeeping when an agent leaves the registry.
-   *
-   * The MODE deliberately survives. It is a session-level preference, and the
-   * host rebuilds the agent on every compaction (`agent/created` with source
-   * `compact`): wiping the mode on disposal made 始终联网 / 关闭联网 silently
-   * fall back to 智能联网 after each compaction. The announcement marker also
-   * survives here — {@link resetAnnouncement} is what clears it, driven by the
-   * rebuild source rather than by disposal.
-   */
-  clearTurnState(sessionId: string): void {
-    this.turns.delete(sessionId);
-  }
-
   /** Drop every state for a disposed agent/session. */
   clear(sessionId: string): void {
     this.modes.delete(sessionId);
+    this.explicitModes.delete(sessionId);
     this.turns.delete(sessionId);
-    this.announced.delete(sessionId);
   }
 
   view(sessionId: string): SearchModeView {
@@ -266,7 +237,7 @@ export const SEARCH_DISABLED_TEXT =
   "Web search is switched OFF for this session. Do not call web_search or web_fetch; answer from the context you already have. If a question truly requires fresh web data, say what could not be verified.";
 
 /**
- * One-shot policy injected on step 1 of an `auto` turn.
+ * Policy injected on the first `auto` turn and when returning to `auto`.
  *
  * Auto used to inject NOTHING, and the observed result was that the model never
  * reached for the tools: DSH's own tool-web guidance only covers how to treat a
@@ -338,102 +309,82 @@ export function createSearchModeMessages(
 }
 
 /**
- * Decide which pre-step Search Mode message (if any) to inject for one step.
- * Pure and one-shot: ONLY step 1 injects — the research policy (required
- * turns), the optional-use criterion (auto turns), or the "switched off" notice
- * (off turns). Later steps inject NOTHING: the web tool result(s) are the
- * freshest context, and enforcement happens at the tool gate, not by
- * re-reminding the model every step.
- * @returns undefined (no injection) outside step 1 or without a turn state.
+ * Inspect effective session history (newest-first) and return the last active
+ * Search Mode policy visible to the model, or `undefined` if none is present
+ * (e.g. fresh session or removed by context compaction).
+ */
+export function deriveModeFromHistory(history: readonly unknown[]): SearchMode | undefined {
+  for (let i = history.length - 1; i >= 0; i--) {
+    const message = history[i] as {
+      role?: string;
+      source?: { kind?: string; plugin?: string; form?: string; sections?: Array<{ name: string; text: string }> };
+      content?: Array<{ type: string; text?: string }>;
+    };
+    if (message?.role !== "user" || message.source?.kind !== "plugin:dsh-web-tools" || message.source.plugin !== "dsh-web-tools") continue;
+    const section = message.source.form === "snapshot"
+      ? message.source.sections?.find((s) => s.name === "web-search-mode")
+      : undefined;
+    if (section) {
+      return section.text === SEARCH_AUTO_TEXT || section.text.startsWith("Web search is available but not required.")
+        ? "auto"
+        : "required";
+    }
+    // Off notices supersede older snapshots. Corrections and unrelated plugin
+    // messages do not alter the standing session mode.
+    if (message.source.form === "notice" && message.content?.some((c) => c.type === "text" && c.text === SEARCH_DISABLED_TEXT)) {
+      return "off";
+    }
+  }
+  return undefined;
+}
+
+/**
+ * Decide which Search Mode message (if any) to inject before a model step:
+ *  - `required`: step 1 of every required turn (turn-scoped obligation).
+ *  - `off`: step 1 when entering `off` or after compaction removes the notice,
+ *    avoiding duplicate notices across consecutive `off` turns.
+ *  - `auto`: once while visible in effective model history (reused across turns
+ *    and session resume; restored if compaction removes it or after leaving
+ *    `required`/`off`).
  */
 export function searchModeStepMessage(
   state: TurnState | undefined,
   step: number,
   messages: SearchModeMessages,
+  history: readonly unknown[] = [],
 ): unknown | undefined {
   if (!state) return undefined;
-  if (step !== 1) return undefined;
-  if (state.disabled) return messages.disabled();
-  if (state.required) return messages.required();
-  return messages.auto();
-}
-
-/**
- * Whether this turn must restate the mode.
- *
- * `required` is a per-turn obligation — "this turn must research" is true of
- * the CURRENT turn only, so the previous turn's copy is stale and must be
- * superseded. `auto` and `off` are standing states: the criterion or the
- * "switched off" notice describes how the session behaves, not what this turn
- * must do, so stating it once is enough until the mode changes or the
- * transcript is rebuilt.
- *
- * Restating a standing state every turn is what issue #17 reported: the
- * injected message is a real UserMessage that stays in the transcript, so a
- * 30-turn session used to carry 30 copies and re-sent every one of them on
- * every request.
- * @param mode - the mode frozen for this turn.
- * @param announced - the mode already announced in this session, if any.
- */
-export function shouldAnnounceMode(mode: SearchMode, announced: SearchMode | undefined): boolean {
-  if (mode === "required") return true;
-  return announced !== mode;
-}
-
-/** The message to inject plus the mode it announces. */
-export interface SearchModeAnnouncement {
-  message: unknown;
-  mode: SearchMode;
-}
-
-/**
- * Decide the pre-step injection for one step under the announcement policy.
- * Combines {@link searchModeStepMessage} (which text) with
- * {@link shouldAnnounceMode} (whether to say it again) so the host can record
- * exactly what it injected.
- * @returns undefined when this step injects nothing.
- */
-export function searchModeAnnouncement(
-  state: TurnState | undefined,
-  step: number,
-  messages: SearchModeMessages,
-  announced: SearchMode | undefined,
-): SearchModeAnnouncement | undefined {
-  if (!state) return undefined;
-  if (step !== 1) return undefined;
-  const mode: SearchMode = state.disabled ? "off" : state.required ? "required" : "auto";
-  if (!shouldAnnounceMode(mode, announced)) return undefined;
-  const message = searchModeStepMessage(state, step, messages);
-  if (message === undefined) return undefined;
-  return { message, mode };
+  if (state.required) return step === 1 ? messages.required() : undefined;
+  const visibleMode = deriveModeFromHistory(history);
+  if (state.disabled) {
+    return step === 1 && visibleMode !== "off" ? messages.disabled() : undefined;
+  }
+  return visibleMode === "auto" ? undefined : messages.auto();
 }
 
 /** An agent-scoped context that can subscribe to its own pre-step result. */
 interface AgentScopedCtx {
   on(event: string, listener: (...args: any[]) => unknown, options?: unknown): () => void;
   effect(fn: () => void | (() => void), label?: string): void;
-  /** Per-scope tool surface (may be absent on older hosts). */
+  /** Optional Cordis service lookup (`ctx.get("tools")`) that avoids un-injected proxy throws. */
+  get?(name: string): unknown;
+  /** Per-scope tool surface (may be absent on older hosts; only read on plain test mocks without `get`). */
   tools?: {
     restrict?(filter: { allow?: readonly string[]; deny?: readonly string[] }): () => void;
     guard?(guard: (execution: { name: string }) => string | undefined): () => void;
+    view?(scope?: unknown): { restrictableNames?: ReadonlySet<string> };
   };
 }
 
-/**
- * Why a session lifecycle began; mirrors DSH's `SessionStartSource`
- * (`agent/created` payload). `clear` and `compact` rebuild the transcript, so
- * a notice injected earlier is no longer guaranteed to be in context.
- */
-export type SessionStartSource = "startup" | "resume" | "clear" | "compact";
-
-/** The two model-facing web tools this plugin owns the policy for. */
-export const WEB_TOOL_NAMES: readonly string[] = ["web_search", "web_fetch"];
+/** The model-facing web tools this plugin owns the policy for. */
+export const WEB_TOOL_NAMES: readonly string[] = ["web_search", "web_fetch", "web_read"];
 
 /** Denial reason shown to the model when it calls a web tool while OFF. */
 export const WEB_DISABLED_DENIAL =
   "Web search is switched OFF for this session, so this tool call was denied. Answer from the existing context and state what could not be verified.";
 interface ScopedAgent {
   id: string;
+  session?: { deriveMessages?(): readonly unknown[] };
   ctx: AgentScopedCtx;
   steer(input: unknown): void;
   cancel(cause: unknown): void;
@@ -451,34 +402,77 @@ export function installSearchModeRuntime(
   runtime: SearchModeRuntime,
   messages: SearchModeMessages,
 ) {
-  const onCreated = ctx.on("agent/created", (payload: { agent: ScopedAgent; source?: SessionStartSource }) => {
+  const onCreated = ctx.on("agent/created", (payload: { agent: ScopedAgent }) => {
     const agent = payload.agent;
-    // A rebuilt transcript (clear / compact) no longer carries the notice that
-    // was injected before, so the next turn restates the policy once.
-    if (payload.source === "clear" || payload.source === "compact") {
-      runtime.resetAnnouncement(agent.id);
-    }
     // Register this agent's listeners inside its own scope so scope-filtered
     // dispatch reaches them; cleaning up when the agent scope unwinds.
     return agent.ctx.effect(() => {
+      const readHistory = (): readonly unknown[] | undefined =>
+        typeof agent.session?.deriveMessages === "function" ? agent.session.deriveMessages() : undefined;
+
+      // Fallback tracker for older hosts where `session.deriveMessages()` is unavailable.
+      let fallbackLastMode: SearchMode | undefined;
+
+      // Resolve optional `tools` via `agent.ctx.get("tools")` on real Cordis contexts:
+      // `agent.ctx` inherits from SessionController, which does not inject `"tools"`,
+      // so direct `agent.ctx.tools` throws `cannot get property "tools" without inject`.
+      const resolveAgentTools = (): AgentScopedCtx["tools"] =>
+        typeof agent.ctx.get === "function"
+          ? (agent.ctx.get("tools") as AgentScopedCtx["tools"])
+          : agent.ctx.tools;
+
       // ---- layer 1: hide the web tools from this agent's tool list ---------
-      // Scoped, so other sessions keep their tools. Applied at turn start and
-      // lifted as soon as the mode leaves `off`.
+      // Scoped, so other sessions keep their tools. Applied on resume/turn
+      // start and lifted as soon as the mode leaves `off`.
       let liftRestriction: (() => void) | undefined;
+      let restrictedSignature = "";
       const syncRestriction = () => {
         const off = runtime.isOff(agent.id);
-        if (off && liftRestriction === undefined) {
-          liftRestriction = agent.ctx.tools?.restrict?.({ deny: [...WEB_TOOL_NAMES] });
-        } else if (!off && liftRestriction !== undefined) {
+        if (!off) {
+          if (liftRestriction !== undefined) {
+            liftRestriction();
+            liftRestriction = undefined;
+            restrictedSignature = "";
+          }
+          return;
+        }
+        const tools = resolveAgentTools();
+        if (typeof tools?.restrict !== "function") return;
+        const known = typeof tools.view === "function" ? tools.view(agent)?.restrictableNames : undefined;
+        const deny = known ? WEB_TOOL_NAMES.filter((name) => known.has(name)) : [...WEB_TOOL_NAMES];
+        const nextSignature = deny.join(",");
+        if (nextSignature === restrictedSignature && (liftRestriction !== undefined || deny.length === 0)) {
+          return;
+        }
+        if (liftRestriction !== undefined) {
           liftRestriction();
           liftRestriction = undefined;
+          restrictedSignature = "";
+        }
+        if (deny.length > 0) {
+          try {
+            liftRestriction = tools.restrict({ deny });
+            restrictedSignature = nextSignature;
+          } catch {
+            liftRestriction = undefined;
+            restrictedSignature = "";
+          }
         }
       };
+
+      // Restore the session's last committed mode across resume / host restart
+      // unless the user already changed this session's mode explicitly.
+      const initialHistory = readHistory();
+      if (initialHistory !== undefined) {
+        runtime.restoreModeIfUnset(agent.id, deriveModeFromHistory(initialHistory));
+        syncRestriction();
+      }
+
       // ---- layer 2: monotonic gate -----------------------------------------
       // Model inertia can still emit a call from history after a toggle; the
       // guard denies it before the body runs and cannot be re-allowed by a
       // later listener.
-      const stopGuard = agent.ctx.tools?.guard?.((execution) =>
+      const stopGuard = resolveAgentTools()?.guard?.((execution) =>
         runtime.isOff(agent.id) && WEB_TOOL_NAMES.includes(execution.name) ? WEB_DISABLED_DENIAL : undefined,
       );
 
@@ -490,20 +484,24 @@ export function installSearchModeRuntime(
           if (payload.signal?.aborted) return decision;
           const state = runtime.beginTurn(agent.id, payload.turn);
           syncRestriction();
-          const announcement = searchModeAnnouncement(
-            state,
-            payload.step,
-            messages,
-            runtime.announcedMode(agent.id),
-          );
-          if (!announcement) return decision;
-          runtime.markAnnounced(agent.id, announcement.mode);
+          const history = readHistory();
+          let inject: unknown | undefined;
+          if (history !== undefined) {
+            inject = searchModeStepMessage(state, payload.step, messages, history);
+          } else if (payload.step === 1) {
+            const currentMode: SearchMode = state.disabled ? "off" : state.required ? "required" : "auto";
+            if (currentMode === "required" || fallbackLastMode !== currentMode) {
+              inject = searchModeStepMessage(state, 1, messages, []);
+              if (inject) fallbackLastMode = currentMode;
+            }
+          }
+          if (!inject) return decision;
           const entered = decision as { kind: "enter"; messages: unknown[] };
           // Prepend so the Search Mode policy sits before the user's direct
           // message (the model's last user-role input remains the user query).
           return {
             kind: "enter",
-            messages: [announcement.message, ...(entered.messages ?? [])],
+            messages: [inject, ...(entered.messages ?? [])],
           };
         },
       );
@@ -514,7 +512,7 @@ export function installSearchModeRuntime(
           if (!exec.agent?.id) return;
           const succeeded = result?.isError === false;
           if (exec?.name === "web_search") runtime.markSearchResult(exec.agent.id, succeeded);
-          else if (exec?.name === "web_fetch") runtime.markFetchResult(exec.agent.id, succeeded);
+          else if (exec?.name === "web_fetch" || exec?.name === "web_read") runtime.markFetchResult(exec.agent.id, succeeded);
         },
       );
 
@@ -541,11 +539,9 @@ export function installSearchModeRuntime(
         if (liftRestriction !== undefined) {
           liftRestriction();
           liftRestriction = undefined;
+          restrictedSignature = "";
         }
-        // Compaction disposes this agent and registers a new one for the same
-        // session, so the mode must outlive the scope that carries these
-        // listeners.
-        runtime.clearTurnState(agent.id);
+        runtime.clear(agent.id);
       };
     }, "dsh-web-tools: search-mode agent listeners");
   });

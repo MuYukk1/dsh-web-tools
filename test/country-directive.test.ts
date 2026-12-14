@@ -80,6 +80,7 @@ test("an invalid directive falls back to inference and is reported to the model"
 
   const notice = countryDirectiveNotice(hints);
   assert.match(notice ?? "", /ignored unrecognised country directive "zz"/);
+  assert.match(notice ?? "", /Inferred country: FR/);
   assert.match(notice ?? "", /ISO 3166-1 alpha-2/);
 });
 

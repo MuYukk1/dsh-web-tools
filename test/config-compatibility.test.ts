@@ -185,8 +185,11 @@ const DSH_RUNTIME_LINES = [
   "0.1.5-rc.3", // oldest line exercised here
   "0.1.7-rc.2", // the running host when the 0.1.7 breakages were reported
   "0.2.0-rc.1", // first 0.2 line published
-  "0.2.0-rc.2", // current `latest` and `next`
-  "0.2.1-alpha.1", // current `alpha`; admitted by the range's semantics, not a support claim
+  "0.2.0-rc.2",
+  "0.2.1-alpha.1",
+  "0.2.1-rc.2",
+  "0.2.2-rc.1",
+  "0.3.0-rc.2",
 ];
 
 test("every DSH peer range admits every published runtime line", async () => {
@@ -201,7 +204,9 @@ test("every DSH peer range admits every published runtime line", async () => {
   );
   assert.ok(gated.length > 0, "the plugin must declare at least one gated DSH peer");
 
+  assert.equal(typeof pkg.engines?.dsh, "string");
   for (const runtime of DSH_RUNTIME_LINES) {
+    assert.ok(semver.satisfies(runtime, pkg.engines.dsh, { includePrerelease: true }), runtime);
     for (const [name, range] of gated) {
       assert.ok(
         semver.satisfies(runtime, range, { includePrerelease: true }),

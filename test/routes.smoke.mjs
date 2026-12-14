@@ -70,7 +70,7 @@ const deps = {
 };
 
 const { server, getHandler } = mockServer();
-registerRoutes({ webServer: server }, deps);
+registerRoutes({ webServer: server, webRuntime: { trustedHosts: [] } }, deps);
 const handler = getHandler();
 
 async function call(method, payload, opts = {}) {
@@ -168,14 +168,14 @@ test("platform/status automatically verifies persisted sessions before respondin
     },
   };
   const { server: s, getHandler: g } = mockServer();
-  registerRoutes({ webServer: s }, platformDeps);
+  registerRoutes({ webServer: s, webRuntime: { trustedHosts: [] } }, platformDeps);
 
   const { req, res } = fakeReqRes("POST", `${API_PREFIX}/platform/status`, {});
   await g()(req, res);
   const body = JSON.parse(res.body);
   assert.equal(body.ok, true);
   assert.deepEqual(verifyCalls.sort((a, b) => a.platform.localeCompare(b.platform)), [
-    { platform: "x", mode: "headless" },
+    { platform: "x", mode: "interactive" },
     { platform: "xiaohongshu", mode: "interactive" },
   ]);
   assert.equal(body.value.platforms.x.authenticated, true);
@@ -200,7 +200,7 @@ test("config/save persists BEFORE returning saved:true", async () => {
     },
   };
   const { server: s2, getHandler: g2 } = mockServer();
-  registerRoutes({ webServer: s2 }, saveDeps);
+  registerRoutes({ webServer: s2, webRuntime: { trustedHosts: [] } }, saveDeps);
   const h2 = g2();
   const { req, res } = fakeReqRes("POST", `${API_PREFIX}/config/save`, { defaultProvider: "exa" });
   await h2(req, res);
@@ -235,7 +235,7 @@ test("credentials/add-key appends one key and persists the joined string", async
     writeCredential: async (ref, value) => { written = value; },
   };
   const { server: s, getHandler: g } = mockServer();
-  registerRoutes({ webServer: s }, addDeps);
+  registerRoutes({ webServer: s, webRuntime: { trustedHosts: [] } }, addDeps);
   const h = g();
   const { req, res } = fakeReqRes("POST", `${API_PREFIX}/credentials/add-key`, { provider: "tavily", value: "tvly-dev-key-three-9999" });
   await h(req, res);
@@ -258,7 +258,7 @@ test("credentials/remove-key removes by opaque id, not by value", async () => {
     writeCredential: async (ref, value) => { written = value; },
   };
   const { server: s, getHandler: g } = mockServer();
-  registerRoutes({ webServer: s }, rmDeps);
+  registerRoutes({ webServer: s, webRuntime: { trustedHosts: [] } }, rmDeps);
   const h = g();
 
   // discover the id for the second key via config/get (ids are per-key stable)
@@ -293,7 +293,7 @@ test("removing the LAST key writes an empty value (routes hand empty to the writ
     writeCredential: async (ref, value) => { written = { ref, value }; store = value; },
   };
   const { server: s, getHandler: g } = mockServer();
-  registerRoutes({ webServer: s }, rmDeps);
+  registerRoutes({ webServer: s, webRuntime: { trustedHosts: [] } }, rmDeps);
   const h = g();
 
   // Discover both key ids via config/get.
@@ -335,4 +335,64 @@ test("search-mode/set toggles and persists, rejecting invalid modes", async () =
   const invalid = await call("search-mode/set", { sessionId: "sess-2", mode: "banana" });
   assert.equal(invalid.status, 500);
   assert.equal(invalid.body.ok, false);
+});
+
+test("social-posts/recent returns formatted recent social posts", async () => {
+  const customDeps = {
+    ...deps,
+    getRecentSocialSearches: () => [
+      {
+        query: "西湖咖啡",
+        time: 1731300000000,
+        items: [
+          {
+            url: "https://www.xiaohongshu.com/discovery/item/note1",
+            title: "西湖小院",
+            platform: "xiaohongshu",
+            author: { handle: "momo" },
+            likes: 1200,
+            collects: 200,
+            coverImage: "https://sns-img.xhscdn.com/c1.jpg",
+            snippet: "正文摘要",
+            publishedAt: "2026-11-10",
+          },
+          {
+            url: "https://example.com/general",
+            title: "普通网页",
+            platform: "general",
+            snippet: "普通网页内容",
+          },
+        ],
+      },
+    ],
+  };
+  const { server, getHandler } = mockServer();
+  registerRoutes({ webServer: server }, customDeps);
+  const h = getHandler();
+  const { req, res } = fakeReqRes("POST", `${API_PREFIX}/social-posts/recent`, {});
+  await h(req, res);
+  assert.equal(res.statusCode, 200);
+  const json = JSON.parse(res.body);
+  assert.equal(json.ok, true);
+  assert.equal(json.value.recent.length, 1);
+  assert.equal(json.value.recent[0].posts.length, 1, "filters out general web items");
+  assert.equal(json.value.recent[0].posts[0].platform.label, "小红书");
+  assert.equal(json.value.recent[0].posts[0].author, "momo");
+  assert.equal(json.value.recent[0].posts[0].likes, 1200);
+});
+
+test("image-proxy validates domain and returns 400/403 appropriately", async () => {
+  const { server, getHandler } = mockServer();
+  registerRoutes({ webServer: server }, deps);
+  const h = getHandler();
+
+  // 1. Missing URL
+  const r1 = fakeReqRes("GET", `${API_PREFIX}/image-proxy`);
+  await h(r1.req, r1.res);
+  assert.equal(r1.res.statusCode, 400);
+
+  // 2. Disallowed domain
+  const r2 = fakeReqRes("GET", `${API_PREFIX}/image-proxy?url=https://evil.com/pic.jpg`);
+  await h(r2.req, r2.res);
+  assert.equal(r2.res.statusCode, 403);
 });

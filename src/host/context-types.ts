@@ -45,14 +45,6 @@ export interface WebToolsWebServer {
   readonly host?: string;
 }
 
-/**
- * DSH 0.2.1 removed the `webRuntime` service (the Web profile now provides
- * `webStartup` instead) — see `docs/upgrade-guide/v0.2.1-alpha.1/web-listener-trust-config`.
- * This plugin never read it: the `/web-tools/api` fence is loopback-only and
- * deliberately does NOT treat `trustedHosts` as authentication, so no
- * structural mirror is needed any more.
- */
-
 /** The settings service face (mirror of dsh-settings SettingsProvider). */
 export interface WebToolsSettingsService {
   register<T>(
@@ -92,7 +84,7 @@ export interface WebToolsWebSeam {
     available(): boolean;
     search(request: { query: string; maxResults?: number }, signal?: AbortSignal): Promise<{
       content?: string;
-      sources: Array<{ url: string; title?: string; snippet?: string; publishedAt?: string }>;
+      sources: Array<{ url: string; title?: string; snippet?: string; summary?: string; publishedAt?: string }>;
       truncated: boolean;
     }>;
   }): () => void;
@@ -134,15 +126,6 @@ export interface WebToolsContext {
   get(name: string): unknown;
   /** Human-command registry (`ctx.commands`) for /search slash entries. */
   commands: WebToolsCommands;
-  /**
-   * Optional `systemPrompt` registry. Deliberately NOT in `inject`: a host
-   * without the service must still mount this plugin, so the guidance section
-   * is registered through `ctx.inject(["systemPrompt"], ...)` instead.
-   */
-  systemPrompt?: {
-    section(section: { name: string; order: number; text: string }): unknown;
-    getSectionOrder?(name: string): number;
-  };
 }
 
 // ---------------------------------------------------------------------------
@@ -188,4 +171,3 @@ export interface WebToolsCommandDefinition {
 export interface WebToolsCommands {
   register(definition: WebToolsCommandDefinition): () => void;
 }
-

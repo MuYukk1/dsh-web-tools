@@ -11,9 +11,8 @@
  * @module
  */
 import type { WebToolsContext } from "./context-types.ts";
-import { HOST_INJECT } from "./inject.ts";
 import { Config as PluginConfig, installConfig, type WebToolsSettings } from "./config.ts";
-import { createSearchProvider, createFetchProvider, createPoolStore, PROVIDER_ID, WebToolsWebError } from "./registry.ts";
+import { createSearchProvider, createFetchProvider, createPoolStore, PROVIDER_ID } from "./registry.ts";
 import { registerRoutes } from "./routes.ts";
 import { Stats } from "./stats.ts";
 import { CURRENT_VERSION, compareVersions } from "../shared/version.ts";
@@ -21,32 +20,71 @@ import type { VersionCheckView } from "../shared/api-types.ts";
 import { buildPool, selectIndex, markUsed, markUnhealthy, resetHealth } from "./pool.ts";
 import { credRefOf, getProvider, PROVIDER_LIST, quotaOf } from "./providers/index.ts";
 import { seedBraveQuota, setBraveQuotaPersist } from "./providers/brave.ts";
+import {
+  seedKeenableUsageCache,
+  setKeenableUsagePersist,
+  type KeenableUsageBucket,
+} from "./providers/keenable-usage.ts";
 import { createQuotaPersistScheduler } from "./quota-persist.ts";
 import type { ProviderError } from "./providers/types.ts";
 import { isKeylessSelfHosted } from "./providers/types.ts";
 import type { QuotaSnapshot } from "./quota.ts";
 import { mergePoolQuota } from "./quota.ts";
-import { fetchWithProxy, proxyStatus } from "./fetch-proxy.ts";
+import { fetchWithProxy, proxyStatus, proxyFromEnv, proxyFromSystem, getProxyDispatcher, shouldBypassProxy } from "./fetch-proxy.ts";
 import { installSearchModeRuntime, SearchModeRuntime, createSearchModeMessages } from "./search-mode-runtime.ts";
 import { createUserMessage } from "@deepseek-ai/dsh-llm";
 import { createProviderHealthStore } from "./provider-health.ts";
+import { createCachedSearchProvider, createCachedFetchProvider, runWithoutCache } from "./cached-web.ts";
+import { fingerprint as configFingerprint } from "./result-cache.ts";
+import { transact, setGlobalOutboundAuthorizations, hostMatchesAuthorization, isLocalOrPrivateHost, resolvesToPrivateIp, TransportError, type OutboundAuthorization } from "./provider-transport.ts";
+import {
+  OUTBOUND_AUTHORIZATIONS,
+  buildProviderSnapshot,
+  policyForCustomSource,
+  type ProviderSnapshot,
+} from "./custom-provider-registry.ts";
+import { createCustomAdapter, type CredentialSource, type TransportFn } from "./providers/custom-compatible.ts";
+import {
+  allCredentialRefsOf,
+  credentialRefsOf,
+  loadCustomProviders,
+  validateDraft,
+  validateSourceId,
+  CustomProviderValidationError,
+} from "./custom-provider-schema.ts";
+import type { CustomProviderConfig, CustomSourceErrorCode, CustomSourceTestView, CustomProviderDraft } from "../shared/custom-provider-types.ts";
 
 import { SpecializedSourceRegistry } from "./sources/registry.ts";
-import { XiaohongshuSource } from "./sources/xiaohongshu.ts";
+import {
+  XiaohongshuSource,
+  extractNoteIdFromUrl,
+  getCachedNoteItem,
+  rememberGlobalNote,
+} from "./sources/xiaohongshu.ts";
 import { XSource } from "./sources/x.ts";
 import { createNativeBrowserRuntime } from "./browser/index.ts";
-import { extractSearchHints } from "./search-hints.ts";
 import { countryDirectiveNotice, registerCountryGuidance } from "./country-guidance.ts";
-import type { SourceFetchOutcome } from "./sources/types.ts";
+import { extractSearchHints } from "./search-hints.ts";
+import {
+  toRoutedFetchResponse,
+  executeRoutedFetchWithRecovery,
+  describeDegradation,
+  formatPlatformSnippet,
+  toRoutedSearchResponse,
+} from "./sources/routed-response.ts";
+
+import {
+  createFetchPage,
+  type FetchedPage,
+  type FetchPage,
+} from "./fetch-page.ts";
+import { registerWebRead } from "./read/tool.ts";
 
 /** Cordis plugin name used by loader diagnostics. */
 export const name = "dsh-web-tools";
 
-/**
- * Services required by this plugin — see `./inject.ts` for why `webRuntime` is
- * gone (DSH 0.2.1 replaced it with `webStartup`).
- */
-export const inject = HOST_INJECT;
+/** Services required by this plugin (`tools` is injected optionally so older DSH hosts without `dsh-tools` still mount search/fetch). */
+export const inject = ["webServer", "settings", "credentials", "web", "agents", "commands"];
 
 /**
  * Plugin-level config: the same schemastery schema as the settings namespace.
@@ -60,49 +98,16 @@ const RELEASES_URL = "https://github.com/A3Boy/dsh-web-tools/releases";
 const VERSION_CACHE_MS = 6 * 60 * 60 * 1000;
 let versionCache: { fetchedAt: number; value: VersionCheckView } | null = null;
 
-export function toRoutedFetchResponse(url: string, outcome: SourceFetchOutcome) {
-  if (outcome.error) {
-    const error = new WebToolsWebError(
-      `platform fetch failed (${outcome.error.code}): ${outcome.error.message}`,
-    );
-    if (outcome.error.code === "aborted") error.code = "WEB_ABORTED";
-    throw error;
-  }
-
-  const item = outcome.item;
-  const rawContent = item?.text?.trim();
-  if (!item || !rawContent) {
-    throw new WebToolsWebError(`platform fetch returned empty content for ${url}`);
-  }
-
-  const sections: string[] = [];
-  if (item.title?.trim() && !rawContent.startsWith(item.title.trim())) {
-    sections.push(`# ${item.title.trim()}`);
-  }
-
-  const metadata: string[] = [];
-  const author = item.author?.handle || item.author?.name;
-  if (author) metadata.push(`Author: ${author}`);
-  if (item.publishedAt) metadata.push(`Published: ${item.publishedAt}`);
-  const engagement = [
-    typeof item.likes === "number" ? `likes ${item.likes}` : undefined,
-    typeof item.collects === "number" ? `collects ${item.collects}` : undefined,
-    typeof item.retweets === "number" ? `retweets ${item.retweets}` : undefined,
-    typeof item.replies === "number" ? `comments/replies ${item.replies}` : undefined,
-  ].filter(Boolean);
-  if (engagement.length > 0) metadata.push(`Engagement: ${engagement.join(", ")}`);
-  if (metadata.length > 0) sections.push(metadata.join("\n"));
-  sections.push(rawContent);
-  if (item.images?.length) sections.push(`Images: ${item.images.length} attached`);
-  const content = sections.join("\n\n");
-
-  return {
-    url,
-    statusCode: 200,
-    body: { kind: "text" as const, content },
-    truncated: false,
-  };
-}
+export {
+  toRoutedFetchResponse,
+  executeRoutedFetchWithRecovery,
+  describeDegradation,
+  formatPlatformSnippet,
+  toRoutedSearchResponse,
+  createFetchPage,
+  type FetchedPage,
+  type FetchPage,
+};
 
 /** Release lookup is best-effort: startup and settings must work offline. */
 async function checkVersion(): Promise<VersionCheckView> {
@@ -203,6 +208,11 @@ export function apply(ctx: WebToolsContext, config?: unknown) {
     void configHandle.write({ braveQuotaCache: cache }).catch(() => {});
   });
 
+  /** Coalesced writer for the Keenable per-call usage ledger. */
+  const keenableUsagePersist = createQuotaPersistScheduler<KeenableUsageBucket>((cache) => {
+    void configHandle.write({ keenableUsageCache: cache }).catch(() => {});
+  });
+
   // ---- ctx.web search + fetch providers ----------------------------------
   const resolveRuntimeConfig = () => {
     const cfg = readConfig();
@@ -212,16 +222,71 @@ export function apply(ctx: WebToolsContext, config?: unknown) {
       providerAttemptTimeoutMs: cfg.providerAttemptTimeoutMs,
       fallbackOrder: cfg.fallbackOrder,
       searchRoutingPolicy: cfg.searchRoutingPolicy,
+      retrievalStrategy: cfg.retrievalStrategy,
       providerBaseUrls: cfg.providerBaseUrls,
       enabledProviders: cfg.providerEnabled,
       providerOptions: cfg.providerOptions,
     };
   };
   const resolveKeys = async (providerName: string) => {
+    // Custom sources own host-derived refs (and may use two refs for Basic).
+    // Resolve through the catalog so both kinds share one pool store, and a
+    // custom source's key can never collide with a built-in's.
+    const entry = buildSnapshot().get(providerName);
+    if (entry && !entry.builtIn) {
+      const refs = entry.refs;
+      if (refs.username !== undefined || refs.password !== undefined) {
+        // Basic auth uses two separate credentials refs so passwords containing
+        // delimiters (comma, semicolon, space) are never corrupted by splitting.
+        // If username is configured, return an account identifier so the pool
+        // allocates a healthy dispatch slot rather than skipping the provider.
+        const user = (await readCredential(ctx, refs.username ?? "")).value ?? "";
+        return user ? `basic:${user}` : "";
+      }
+      if (refs.key === undefined) return "";
+      const cred = await readCredential(ctx, refs.key);
+      return cred.value ?? "";
+    }
     const ref = credRefOf(providerName);
     const cred = await readCredential(ctx, ref);
     return cred.value ?? "";
   };
+
+  // ---- Issue #9: credentials, secure transport, dynamic catalog -----------
+  /** Credential access by ref, for custom source adapters. */
+  const credentialSource: CredentialSource = {
+    read: async (ref) => (ref ? ((await readCredential(ctx, ref)).value ?? "") : ""),
+  };
+
+  /** The ambient proxy, if any (env var first, then Windows system proxy), honoring NO_PROXY. */
+  const currentProxyUrl = (targetUrl: string) =>
+    shouldBypassProxy(targetUrl) ? undefined : (proxyFromEnv() ?? proxyFromSystem());
+
+  /** All outbound requests for custom sources go through the guarded transport. */
+  const secureTransport: TransportFn = (request) =>
+    transact(request, {
+      proxyUrl: currentProxyUrl,
+      proxyDispatcher: getProxyDispatcher,
+    });
+
+  /** Credential refs for one source id, resolved against the live catalog. */
+  const buildSnapshot = (): ProviderSnapshot => {
+    const cfg = readConfig();
+    const authorizations = [
+      ...OUTBOUND_AUTHORIZATIONS,
+      ...(Array.isArray(cfg.outboundAuthorizations) ? cfg.outboundAuthorizations : []),
+    ];
+    return buildProviderSnapshot({
+      providerBaseUrls: cfg.providerBaseUrls ?? {},
+      customProviders: loadCustomProviders(cfg.customProviders),
+      credentials: credentialSource,
+      transport: secureTransport,
+      authorizations,
+    });
+  };
+  const resolveSnapshot = () => buildSnapshot();
+  const sourceRefsOf = (sourceId: string): { key?: string; username?: string; password?: string } | undefined =>
+    buildSnapshot().get(sourceId)?.refs;
 
   // ONE shared pool store for search + fetch: they see the same key usage
   // and health, and rebuild only when a credential actually changes.
@@ -232,11 +297,31 @@ export function apply(ctx: WebToolsContext, config?: unknown) {
 
   const sourceRegistry = new SpecializedSourceRegistry();
 
-  const generalSearchProvider = createSearchProvider(resolveRuntimeConfig, resolveKeys, {
+  const rawSearchProvider = createSearchProvider(resolveRuntimeConfig, resolveKeys, {
     record: (e) => stats.record({ ...e, at: Date.now() }),
-  }, undefined, poolStore, healthStore);
+    summary: () => stats.summary(),
+  }, undefined, poolStore, healthStore, resolveSnapshot);
 
-  const generalFetchProvider = createFetchProvider(resolveRuntimeConfig, resolveKeys, undefined, poolStore, healthStore);
+  const rawFetchProvider = createFetchProvider(
+    resolveRuntimeConfig,
+    resolveKeys,
+    undefined,
+    poolStore,
+    healthStore,
+    undefined,
+    resolveSnapshot,
+    {
+      record: (e) => stats.record({ ...e, at: Date.now() }),
+    },
+  );
+
+  // Short-lived result cache + in-flight coalescing for the GENERAL chain only
+  // (platform sources stay uncached). Any provider / routing / endpoint /
+  // custom-source change alters the fingerprint, which invalidates old entries.
+  const cacheFingerprint = () =>
+    configFingerprint({ runtime: resolveRuntimeConfig(), config: readConfig() });
+  const generalSearchProvider = createCachedSearchProvider(rawSearchProvider, { fingerprint: cacheFingerprint });
+  const generalFetchProvider = createCachedFetchProvider(rawFetchProvider, { fingerprint: cacheFingerprint });
 
   sourceRegistry.setFallbackProviders(generalSearchProvider, generalFetchProvider);
 
@@ -249,6 +334,12 @@ export function apply(ctx: WebToolsContext, config?: unknown) {
   });
 
   // Wrap search provider with SpecializedSourceRouter for XHS / X transparent platform handling
+  const recentSocialSearches: Array<{
+    query: string;
+    time: number;
+    items: import("./sources/types.ts").SourceItem[];
+  }> = [];
+
   const routedSearchProvider = {
     id: PROVIDER_ID,
     available: () => generalSearchProvider.available(),
@@ -262,42 +353,126 @@ export function apply(ctx: WebToolsContext, config?: unknown) {
       if (outcome.error) {
         throw new Error(`[${outcome.error.code}] ${outcome.error.message}`);
       }
-      // Model-facing notes, joined when several apply: an unresolvable
-      // `country:` directive (reported instead of swallowed — otherwise the
-      // model keeps emitting the same invalid code) and provider notices
-      // (e.g. Exa 3.0 notices, which its docs say to pass to the model with
-      // the results).
-      const notes = [countryDirectiveNotice(hints), outcome.content].filter(
-        (s): s is string => typeof s === "string" && s.length > 0,
-      );
-      return {
-        ...(notes.length > 0 ? { content: notes.join("\n") } : {}),
-        sources: outcome.items.map((item) => ({
-          url: item.url,
-          title: item.title,
-          snippet: item.snippet,
-          publishedAt: item.publishedAt,
-        })),
-        truncated: false,
-      };
+      if (outcome.items && outcome.items.some((item) => item.platform !== "general")) {
+        recentSocialSearches.unshift({
+          query: request.query,
+          time: Date.now(),
+          items: outcome.items,
+        });
+        for (const item of outcome.items) {
+          rememberGlobalNote(item);
+        }
+        if (recentSocialSearches.length > 20) {
+          recentSocialSearches.pop();
+        }
+      }
+      const notice = countryDirectiveNotice(hints);
+      if (notice) outcome.content = [notice, outcome.content].filter(Boolean).join("\n");
+      return toRoutedSearchResponse(outcome, { target: "dsh" });
     },
   };
-  ctx.web.registerSearchProvider(routedSearchProvider as never);
-
-  // Teach the model the `country:` operator (optional: the `systemPrompt`
-  // service is never required, so a host without it still mounts this plugin).
   registerCountryGuidance(ctx);
+  ctx.web.registerSearchProvider(routedSearchProvider as never);
 
   // Wrap fetch provider with SpecializedSourceRouter
   const routedFetchProvider = {
     id: `${PROVIDER_ID}-fetch`,
     available: () => generalFetchProvider.available(),
     fetch: async (request: { url: string }, signal?: AbortSignal) => {
-      const outcome = await sourceRegistry.fetch(request.url, signal);
-      return toRoutedFetchResponse(request.url, outcome);
+      return executeRoutedFetchWithRecovery(
+        request.url,
+        () => sourceRegistry.fetch(request.url, signal),
+        {
+          lookupCache: (url) => {
+            const noteId = extractNoteIdFromUrl(url);
+            if (noteId) {
+              const item = getCachedNoteItem(noteId);
+              if (item) return item;
+            }
+            if (recentSocialSearches.length > 0) {
+              for (const entry of recentSocialSearches) {
+                const match = entry.items.find(
+                  (it) => it.url === url || (noteId && (it.id === noteId || it.url.includes(noteId))),
+                );
+                if (match) return match;
+              }
+            }
+            return undefined;
+          },
+          searchFallback: async (url) => {
+            const noteId = extractNoteIdFromUrl(url);
+            if (!noteId) return undefined;
+            const res = await routedSearchProvider.search(
+              { query: `site:xiaohongshu.com ${noteId}`, maxResults: 1 },
+              signal,
+            );
+            const found = res.sources?.[0];
+            return found?.snippet || found?.title;
+          },
+        },
+      );
     },
   };
   ctx.web.registerFetchProvider(routedFetchProvider as never);
+
+  // Dynamically register/unregister `web_read` based on live settings (`enabled` & `webReadEnabled`),
+  // using optional `tools` injection so hosts without `dsh-tools` still mount `web_search`/`web_fetch`.
+  // Never read `ctx.tools` directly here: `"tools"` is intentionally omitted from static `inject`,
+  // so Cordis's Context proxy throws `cannot get property "tools" without inject` on direct access.
+  const fetchPageForRead = createFetchPage(routedFetchProvider);
+  let toolsTargetCtx: WebToolsContext | undefined;
+  let disposeWebRead: (() => void) | undefined;
+  let pluginDisposed = false;
+
+  const syncWebReadTool = () => {
+    const cfg = readConfig();
+    const shouldRegister = !pluginDisposed && cfg.enabled !== false && cfg.webReadEnabled !== false;
+    if (shouldRegister && toolsTargetCtx && !disposeWebRead) {
+      disposeWebRead = registerWebRead(toolsTargetCtx, fetchPageForRead);
+    } else if (!shouldRegister && disposeWebRead) {
+      try { disposeWebRead(); } catch {}
+      disposeWebRead = undefined;
+    }
+  };
+
+  if (typeof ctx.inject === "function") {
+    ctx.inject(["tools"], (tctx: any) => {
+      toolsTargetCtx = tctx;
+      syncWebReadTool();
+      return () => {
+        if (toolsTargetCtx === tctx) {
+          toolsTargetCtx = undefined;
+        }
+        if (disposeWebRead) {
+          try { disposeWebRead(); } catch {}
+          disposeWebRead = undefined;
+        }
+      };
+    });
+  } else {
+    const fallbackTools = typeof ctx.get === "function"
+      ? (ctx.get("tools") as { register?: unknown } | undefined)
+      : (ctx as { tools?: { register?: unknown } }).tools;
+    if (fallbackTools?.register) {
+      toolsTargetCtx = ctx;
+      syncWebReadTool();
+    }
+  }
+
+  configHandle.onMounted(() => {
+    syncWebReadTool();
+  });
+
+  ctx.effect(
+    () => () => {
+      pluginDisposed = true;
+      if (disposeWebRead) {
+        try { disposeWebRead(); } catch {}
+        disposeWebRead = undefined;
+      }
+    },
+    "dsh-web-tools: web_read tool registration",
+  );
 
   // Specialized Sources: Register Xiaohongshu and Twitter/X with NativeBrowserRuntime
   const nativeRuntime = createNativeBrowserRuntime();
@@ -374,13 +549,21 @@ export function apply(ctx: WebToolsContext, config?: unknown) {
   async function testFullSearch(query: string) {
     const started = Date.now();
     try {
-      const result = await routedSearchProvider.search(
-        { query, maxResults: 5 },
-        undefined, // no caller signal for a manual card test
+      // Manual card test must measure the real chain, never a cached answer.
+      const result = await runWithoutCache(() =>
+        routedSearchProvider.search(
+          { query, maxResults: 5 },
+          undefined, // no caller signal for a manual card test
+        ),
       );
+      const hints = extractSearchHints(query);
       return {
         ok: true,
         backend: (result as unknown as { backend?: string }).backend,
+        fused: (result as unknown as { fused?: boolean }).fused === true,
+        degraded: (result as unknown as { degraded?: { code: string; message: string; platform?: string } }).degraded,
+        hints: { platform: hints.platform, cleanQuery: hints.cleanQuery },
+        diagnostics: (result as unknown as { diagnostics?: string[] }).diagnostics,
         latencyMs: Date.now() - started,
         resultCount: result.sources.length,
         results: result.sources.slice(0, 5).map((s: any) => ({ title: s.title ?? s.url, url: s.url, snippet: s.snippet ?? "" })),
@@ -485,11 +668,16 @@ export function apply(ctx: WebToolsContext, config?: unknown) {
   // Seeding MUST wait for the settings namespace (ctx.inject is async) — in
   // the synchronous apply() body readConfig() would only return defaults.
   configHandle.onMounted(() => {
-    const braveCache = readConfig().braveQuotaCache ?? {};
+    const cfg = readConfig();
+    syncGlobalOutboundAuthorizations();
+    const braveCache = cfg.braveQuotaCache ?? {};
     braveQuotaPersist.seed(braveCache);
     for (const [key, snap] of Object.entries(braveCache)) {
       if (key && snap && typeof snap === "object") seedBraveQuota(key, snap as QuotaSnapshot);
     }
+    const keenableCache = (cfg.keenableUsageCache ?? {}) as Record<string, KeenableUsageBucket>;
+    seedKeenableUsageCache(keenableCache);
+    keenableUsagePersist.seed(keenableCache);
   });
   // Coalesced: a settings write costs ~2.5s on DSH 0.1.7 (profile patch +
   // Loader reconciliation under hmr.runExclusive), and Brave reports quota in
@@ -500,13 +688,86 @@ export function apply(ctx: WebToolsContext, config?: unknown) {
     () => () => braveQuotaPersist.dispose(),
     "dsh-web-tools: brave quota persistence",
   );
+  // Keenable reports the charge of every call in the response body; the
+  // ledger that accumulates those numbers is display-only and persisted the
+  // same coalesced way as Brave's header snapshots.
+  setKeenableUsagePersist((apiKey, bucket) => keenableUsagePersist.record(apiKey, bucket));
+  ctx.effect(
+    () => () => keenableUsagePersist.dispose(),
+    "dsh-web-tools: keenable usage persistence",
+  );
+
+  // ---- Platform session keep-alive ----------------------------------------
+  // 小红书 `web_session` and X `auth_token` expire when the profile is idle for
+  // a long time, so a signed-in setup silently degrades to web results after a
+  // day. A low-frequency visit to each signed-in platform lets the site refresh
+  // its own cookies. Only platforms that currently report a usable session are
+  // touched, and `sessionKeepAliveHours = 0` disables the sweep entirely.
+  ctx.effect(
+    () => {
+      let disposed = false;
+      let timer: NodeJS.Timeout | undefined;
+
+      const sweep = async () => {
+        if (disposed) return;
+        const hours = readConfig().sessionKeepAliveHours ?? 8;
+        if (!Number.isFinite(hours) || hours <= 0) return;
+        try {
+          const statuses = await sourceRegistry.getPlatformStatuses();
+          for (const status of statuses) {
+            if (disposed) return;
+            if (!status.enabled || !status.sessionEstablished || !status.authenticated) continue;
+            const url = status.id === "xiaohongshu"
+              ? "https://www.xiaohongshu.com/explore"
+              : "https://x.com/home";
+            try {
+              const page = await nativeRuntime.openPage(status.id, url, undefined, "interactive");
+              await page.close();
+            } catch {
+              // A failed refresh must never disturb the runtime.
+            }
+          }
+        } catch {
+          // Status probing is best-effort.
+        }
+      };
+
+      const schedule = () => {
+        if (disposed) return;
+        const hours = readConfig().sessionKeepAliveHours ?? 8;
+        if (!Number.isFinite(hours) || hours <= 0) return;
+        timer = setTimeout(async () => {
+          await sweep();
+          schedule();
+        }, hours * 3600_000);
+        timer.unref?.();
+      };
+
+      schedule();
+      return () => {
+        disposed = true;
+        if (timer) clearTimeout(timer);
+      };
+    },
+    "dsh-web-tools: platform session keep-alive",
+  );
 
   // ---- Search Mode (per-session "required web search" turn policy) ---------
   // Host-owned state riding the provider seam: `available()` means the search
   // provider service is enabled with a chain provider. Messages use the
   // OFFICIAL @deepseek-ai/dsh-llm createUserMessage ({ content, source }):
   // required = durable snapshot section, correction = one-shot notice.
-  const searchModeMessages = createSearchModeMessages((input) => createUserMessage(input as never));
+  const searchModeMessages = createSearchModeMessages(
+    (input) => createUserMessage(input as never),
+    () => {
+      // The platform-routing lines only make sense while a platform source can
+      // actually serve a routed query; otherwise the model is taught a prefix
+      // that silently does nothing.
+      const cfg = readConfig();
+      const platforms = cfg.platformEnabled ?? {};
+      return platforms.xiaohongshu !== false || platforms.x !== false;
+    },
+  );
   const searchModeRuntime = new SearchModeRuntime(() => routedSearchProvider.available());
   ctx.effect(
     () =>
@@ -522,20 +783,248 @@ export function apply(ctx: WebToolsContext, config?: unknown) {
   // The routes expose the same runtime map to the button / slash commands.
   const searchMode = {
     view: (sessionId: string) => searchModeRuntime.view(sessionId),
-    set: (sessionId: string, mode: "auto" | "required") => {
+    set: (sessionId: string, mode: "auto" | "required" | "off") => {
       searchModeRuntime.setMode(sessionId, mode);
       return searchModeRuntime.view(sessionId);
     },
   };
+
+  // ---- Issue #9: custom source lifecycle helpers --------------------------
+  /**
+   * Publish operator outbound-authorization entries into the shared network
+   * gate. Called on boot and after every config write, so authorization edits
+   * apply live.
+   */
+  function syncGlobalOutboundAuthorizations() {
+    const cfg = readConfig();
+    setGlobalOutboundAuthorizations(Array.isArray(cfg.outboundAuthorizations) ? cfg.outboundAuthorizations : []);
+  }
+
+  /**
+   * Drop runtime state for ONE source.
+   *
+   * Scoped to a single source on purpose: clearing every cooldown on an edit
+   * would discard still-valid state for unrelated sources (an unrelated
+   * provider's active 429 backoff would be forgotten and re-hit immediately).
+   */
+  function forgetSource(sourceId: string) {
+    healthStore.deleteCooldown(sourceId);
+    poolStore.forget(sourceId);
+    generalSearchProvider.clear();
+    generalFetchProvider.clear();
+  }
+
+  /** Remove every credential ref a deleted source owned. */
+  async function revokeSourceCredentials(sourceId: string): Promise<{ removed: string[]; failed: string[] }> {
+    const removed: string[] = [];
+    const failed: string[] = [];
+    for (const ref of allCredentialRefsOf(sourceId)) {
+      try {
+        const cred = await readCredential(ctx, ref);
+        if (!cred.configured) continue;
+        await writeCredential(ctx, ref, "");
+        removed.push(ref);
+      } catch {
+        failed.push(ref);
+      }
+    }
+    return { removed, failed };
+  }
+
+  /**
+   * Run a bounded search through a custom source WITHOUT touching live state.
+   *
+   * Used by `sources/test` for both saved sources and unsaved drafts. It never
+   * consults or mutates the shared pool or health store, so a failed probe of a
+   * draft cannot mark a real provider's key unhealthy or start a cooldown.
+   */
+  async function testSource(input: {
+    draft?: unknown;
+    sourceId?: string;
+    credential?: {
+      mode?: "stored" | "candidate";
+      value?: string;
+      username?: string;
+      password?: string;
+    };
+    confirmTarget?: boolean;
+    query: string;
+  }): Promise<CustomSourceTestView> {
+    const TEST_TIMEOUT_MS = 15_000;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(new Error("test timed out")), TEST_TIMEOUT_MS);
+    timer.unref?.();
+
+    try {
+      let config: CustomProviderConfig;
+      if (input.draft !== undefined && input.draft !== null) {
+        // If a draft is supplied, always test the current draft configuration.
+        // If an existing sourceId is also present, retain that sourceId.
+        const draft: CustomProviderDraft = validateDraft(input.draft);
+        const id = input.sourceId ?? `custom_${"0".repeat(16)}`;
+        config = { schemaVersion: 1, id, revision: 1, ...draft };
+      } else if (input.sourceId !== undefined) {
+        const sourceId = validateSourceId(input.sourceId);
+        const stored = loadCustomProviders(readConfig().customProviders).find((entry) => entry.id === sourceId);
+        if (!stored) return { ok: false, error: { code: "not-found", message: `Unknown custom source "${sourceId}"` } };
+        config = stored;
+      } else {
+        return { ok: false, error: { code: "config", message: "draft or sourceId required" } };
+      }
+
+      const refs = credentialRefsOf(config.id, config.auth.mode);
+      const credInput = input.credential;
+
+      const credential: CredentialSource = {
+        read: async (ref) => {
+          if (credInput?.mode === "candidate") {
+            if (ref === refs.key && typeof credInput.value === "string") return credInput.value;
+            if (ref === refs.username && typeof credInput.username === "string") return credInput.username;
+            if (ref === refs.password && typeof credInput.password === "string") return credInput.password;
+          }
+          // Stored mode or fallback:
+          if (input.sourceId !== undefined) {
+            return credentialSource.read(ref);
+          }
+          if (ref === refs.key && typeof credInput?.value === "string") return credInput.value;
+          if (ref === refs.username && typeof credInput?.username === "string") return credInput.username;
+          if (ref === refs.password && typeof credInput?.password === "string") return credInput.password;
+          return "";
+        },
+      };
+
+      const cfg = readConfig();
+      const existingAuths = [
+        ...OUTBOUND_AUTHORIZATIONS,
+        ...(Array.isArray(cfg.outboundAuthorizations) ? cfg.outboundAuthorizations : []),
+      ];
+      const endpointUrl = new URL(config.endpoint.baseUrl);
+      const endpointPort = endpointUrl.port
+        ? Number(endpointUrl.port)
+        : (endpointUrl.protocol === "https:" ? 443 : 80);
+      const isPrivateOrLoopback =
+        isLocalOrPrivateHost(endpointUrl.hostname) ||
+        (await resolvesToPrivateIp(endpointUrl.hostname));
+      const isHttp = endpointUrl.protocol === "http:";
+
+      const isAlreadyAuthorized = existingAuths.some(
+        (a) =>
+          hostMatchesAuthorization(endpointUrl.hostname, a) &&
+          (a.port === undefined || a.port === endpointPort) &&
+          (!isPrivateOrLoopback || a.allowPrivate) &&
+          (!isHttp || a.allowHttp),
+      );
+
+      const candidateAuth: OutboundAuthorization[] = [];
+      if ((isPrivateOrLoopback || isHttp) && !isAlreadyAuthorized) {
+        if (input.confirmTarget !== true) {
+          const targetStr = `${endpointUrl.hostname}:${endpointPort}`;
+          return {
+            ok: false,
+            error: {
+              code: "conflict",
+              message: `此搜索服务位于本地网络或使用未加密 HTTP 连接。是否允许访问 ${targetStr}？若配置了 API Key，对应凭证将发送给该服务。`,
+            },
+          };
+        }
+        candidateAuth.push({
+          host: endpointUrl.hostname,
+          port: endpointPort,
+          allowPrivate: isPrivateOrLoopback,
+          allowHttp: isHttp,
+          allowProxy: !isPrivateOrLoopback,
+          sourceId: input.sourceId,
+          managedBy: "custom-source",
+          note: `Operator-confirmed: ${config.name}`,
+        });
+      }
+
+      const authorizations = [...existingAuths, ...candidateAuth];
+      const { policy, trust } = policyForCustomSource(config, authorizations);
+      const adapter = createCustomAdapter(config, {
+        transport: secureTransport,
+        credentials: credential,
+        refs,
+        policy,
+        trust,
+      });
+
+      const started = Date.now();
+      try {
+        const outcome = await adapter.search(input.query, 3, "", undefined, { signal: controller.signal });
+        return {
+          ok: true,
+          status: "connected",
+          latencyMs: Date.now() - started,
+          resultCount: outcome.sources.length,
+          results: outcome.sources.slice(0, 3).map((s) => ({
+            title: s.title ?? s.url,
+            url: s.url,
+            ...(s.snippet ? { snippet: s.snippet } : {}),
+          })),
+        };
+      } catch (err) {
+        if (
+          err instanceof TransportError &&
+          err.code === "destination-blocked" &&
+          err.message.includes("private, loopback, or link-local") &&
+          input.confirmTarget !== true
+        ) {
+          const targetStr = `${endpointUrl.hostname}:${endpointPort}`;
+          return {
+            ok: false,
+            latencyMs: Date.now() - started,
+            error: {
+              code: "conflict",
+              message: `此搜索服务位于本地网络或解析到内网私有地址。是否允许访问 ${targetStr}？若配置了 API Key，对应凭证将发送给该服务。`,
+            },
+          };
+        }
+        const classified = toProviderError(err);
+        return {
+          ok: false,
+          latencyMs: Date.now() - started,
+          error: {
+            code: mapProviderErrorToSourceCode(classified.code),
+            // The message is built by our own adapters from a label + status;
+            // upstream response bodies, headers and credentials are never
+            // included, so nothing sensitive can reach the browser here.
+            message: classified.message,
+          },
+        };
+      }
+    } catch (err) {
+      if (err instanceof CustomProviderValidationError) {
+        return { ok: false, error: { code: "config", message: err.message } };
+      }
+      return {
+        ok: false,
+        error: { code: "config", message: err instanceof Error ? err.message : String(err) },
+      };
+    } finally {
+      clearTimeout(timer);
+    }
+  }
 
   // ---- fenced HTTP routes for the card ------------------------------------
   ctx.effect(
     () =>
       registerRoutes(ctx, {
         readConfig: () => readConfig() as unknown as Record<string, unknown>,
-        writeConfig: (patch) => configHandle.write(patch as Partial<WebToolsSettings>),
+        writeConfig: async (patch) => {
+          await configHandle.write(patch as Partial<WebToolsSettings>);
+          // Publish the (possibly updated) operator outbound-authorization list
+          // to the shared network gate immediately, so a just-saved intranet
+          // gateway starts working without a plugin reload.
+          syncGlobalOutboundAuthorizations();
+          syncWebReadTool();
+        },
         readCredential: (ref) => readCredential(ctx, ref),
-        writeCredential: (ref, value) => writeCredential(ctx, ref, value),
+        writeCredential: async (ref, value) => {
+          await writeCredential(ctx, ref, value);
+          generalSearchProvider.clear();
+          generalFetchProvider.clear();
+        },
         testProviderSearch,
         testFullSearch,
         describeQuotas,
@@ -545,9 +1034,38 @@ export function apply(ctx: WebToolsContext, config?: unknown) {
         poolEntries: (providerName) => poolStore.poolOf(providerName),
         proxyStatus,
         searchMode,
+        sourceRefs: sourceRefsOf,
+        testSource,
+        revokeSourceCredentials: (sourceId) => revokeSourceCredentials(sourceId),
+        forgetSource: (sourceId) => forgetSource(sourceId),
+        getRecentSocialSearches: () => recentSocialSearches,
       }),
     "dsh-web-tools: /web-tools/api routes",
   );
+}
+
+/**
+ * Translate the executor's error vocabulary into the stable, UI-facing source
+ * codes the editor switches on. Kept as an explicit mapping so adding a new
+ * provider code forces a decision here instead of silently becoming "network".
+ */
+function mapProviderErrorToSourceCode(code: ProviderError["code"]): CustomSourceErrorCode {
+  switch (code) {
+    case "auth":
+      return "auth";
+    case "timeout":
+      return "timeout";
+    case "invalid-response":
+      return "invalid-response";
+    case "config":
+      return "config";
+    case "bad-request":
+      return "invalid-url";
+    case "aborted":
+      return "timeout";
+    default:
+      return "network";
+  }
 }
 
 function toProviderError(error: unknown): ProviderError {

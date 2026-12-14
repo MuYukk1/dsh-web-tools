@@ -10,18 +10,21 @@ jobs:
   # The shipping build: what a user actually installs, resolved from the
   # committed lockfile.
   build-and-test:
+    strategy:
+      matrix:
+        node: ["24.22.3", "26.13.1"]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
 
       - uses: actions/setup-node@v4
         with:
-          node-version: 22
+          node-version: ${{ matrix.node }}
           cache: npm
 
       # Type-checking and build need the DSH peer deps resolvable.
       - name: Install (incl. peers for type resolution)
-        run: npm install --no-audit --no-fund
+        run: npm ci --no-audit --no-fund
 
       - name: Type-check
         run: npm run typecheck
@@ -50,14 +53,14 @@ jobs:
         # is not a leg: the 0.1.x peer closure is self-inconsistent upstream
         # (dsh-session@0.1.0-rc.8 peer-requires dsh-llm@^0.1.0-rc.8), so it
         # cannot be pinned coherently. A green leg there would be a lie.
-        dsh: ["0.2.0-rc.2", "0.2.1-rc.2"]
+        dsh: ["0.2.0-rc.2", "0.2.1-rc.2", "0.3.0-rc.2"]
     name: typecheck dsh ${{ matrix.dsh }}
     steps:
       - uses: actions/checkout@v4
 
       - uses: actions/setup-node@v4
         with:
-          node-version: 22
+          node-version: 24.22.3
 
       - name: Stage sources in a scratch project
         run: |
@@ -70,8 +73,8 @@ jobs:
         working-directory: ${{ runner.temp }}/leg
         run: |
           npm install --no-audit --no-fund \
-            @deepseek-ai/cordis@4.0.5 \
-            @deepseek-ai/schemastery@3.18.5 \
+            @deepseek-ai/cordis@${{ matrix.dsh == '0.3.0-rc.2' && '4.2.0' || '4.0.5' }} \
+            @deepseek-ai/schemastery@${{ matrix.dsh == '0.3.0-rc.2' && '3.20.0' || '3.18.5' }} \
             @deepseek-ai/dsh-web@${{ matrix.dsh }} \
             @deepseek-ai/dsh-settings@${{ matrix.dsh }} \
             @deepseek-ai/dsh-credentials@${{ matrix.dsh }} \
@@ -82,13 +85,14 @@ jobs:
             @deepseek-ai/dsh-client-ui-primitives@${{ matrix.dsh }} \
             @deepseek-ai/dsh-client-ui-settings@${{ matrix.dsh }} \
             @deepseek-ai/dsh-client-ui-slots@${{ matrix.dsh }} \
+            @deepseek-ai/dsh-tools@${{ matrix.dsh }} \
             typescript@5.9.3 \
             @types/node@22.10.0 \
             @types/react@18.3.31 \
             react@18.3.1 \
             defuddle@0.19.3 \
             linkedom@0.18.13 \
-            undici@6.26.0 \
+            undici@7.30.5 \
             ws@8.18.0 \
             @types/ws@8.5.14
 

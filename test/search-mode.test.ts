@@ -1,4 +1,4 @@
-﻿/**
+/**
  * dsh-web-tools — Search Mode runtime state model tests (pure, no DSH/pnpm).
  *
  * Covers the behavior table demanded by the "联网搜索" feature: auto leaves the
@@ -12,11 +12,9 @@ import { existsSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 import {
   SearchModeRuntime,
+  installSearchModeRuntime,
   createSearchModeMessages,
   searchModeStepMessage,
-  searchModeAnnouncement,
-  installSearchModeRuntime,
-  shouldAnnounceMode,
   webResearchCompleted,
   requiredSearchText,
   SEARCH_AUTO_TEXT,
@@ -32,12 +30,99 @@ function runtime(available = true): SearchModeRuntime {
   return new SearchModeRuntime(() => available);
 }
 
+test("auto criterion is not appended on consecutive turns, but returns after a mode switch (#17)", async () => {
+  const r = runtime();
+  const history: unknown[] = [];
+  const listeners = new Map<string, (...args: any[]) => any>();
+  let cleanup: (() => void) | undefined;
+  const ctx: any = { on: (event: string, listener: (...args: any[]) => any) => {
+    listeners.set(event, listener);
+    return () => listeners.delete(event);
+  } };
+  const agent: any = { id: "s1", session: { deriveMessages: () => history }, ctx: { on: ctx.on, effect: (fn: () => () => void) => { cleanup = fn(); } } };
+  const messages = createSearchModeMessages((input) => ({ role: "user", ...(input as object) }));
+  const dispose = installSearchModeRuntime(ctx, { searchAvailable: () => true }, r, messages);
+  listeners.get("agent/created")!({ agent });
+  const step = async (turn: number, step = 1, kind = "enter", signal?: AbortSignal) => {
+    const result = await listeners.get("agent/pre-step")!({ turn, step, signal }, async () => ({ kind, messages: ["user query"] }));
+    if (kind === "enter" && !signal?.aborted) history.push(...result.messages);
+    return result;
+  };
+  const policy = (result: any) => result.messages.filter((m: any) => m !== "user query");
+  try {
+    assert.equal(policy(await step(1)).length, 1);
+    assert.equal(policy(await step(2)).length, 0, "unchanged auto mode must not append another criterion");
+    assert.equal(policy(await step(2, 2)).length, 0);
+    r.setMode("s1", "required");
+    assert.equal(policy(await step(3)).length, 1);
+    assert.equal(policy(await step(4)).length, 1, "required mode still applies to every turn");
+    r.setMode("s1", "auto");
+    assert.equal(policy(await step(5)).length, 1, "auto must override the previous required instruction");
+    assert.equal(policy(await step(6)).length, 0);
+    r.setMode("s1", "off");
+    assert.equal(policy(await step(7)).length, 1);
+    r.setMode("s1", "auto");
+    assert.equal((await step(8, 1, "reject")).kind, "reject");
+    assert.equal(policy(await step(8, 1, "enter", AbortSignal.abort())).length, 0);
+    assert.equal(policy(await step(8)).length, 1, "rejected/aborted steps must not consume the mode change");
+    assert.equal(policy(await step(9)).length, 0);
+    cleanup!();
+    listeners.get("agent/created")!({ agent });
+    assert.equal(policy(await step(10)).length, 0, "restoring an agent must reuse its visible session policy");
+    history.length = 0;
+    assert.equal(policy(await step(10, 2)).length, 1, "after compaction removes the policy, restore it even mid-turn");
+    assert.equal(policy(await step(11)).length, 0);
+  } finally {
+    cleanup?.();
+    dispose();
+  }
+});
+
 test("default mode is auto and does not mark a turn required", () => {
   const r = runtime();
   assert.equal(r.getMode("s1"), "auto");
   const turn = r.beginTurn("s1", 1);
   assert.equal(turn.required, false);
   assert.equal(turn.webSearchCompleted, false);
+});
+
+test("auto criterion follows real Session restore and surface compaction", async () => {
+  const { Session } = await import("@deepseek-ai/dsh-session-store");
+  const { createUserMessage } = await import("@deepseek-ai/dsh-llm");
+  const messages = createSearchModeMessages(createUserMessage as any);
+  const { Context } = await import("@deepseek-ai/cordis");
+  const { buildSessionHeader, checkSessionLog } = await import("@deepseek-ai/dsh-session");
+  const { ArraySessionData, SessionDataService } = await import("@deepseek-ai/dsh-session-data");
+  class MemoryService extends SessionDataService {
+    protected createData(): never { throw new Error('Use ArraySessionData directly'); }
+    open(): never { throw new Error('Use ArraySessionData directly'); }
+  }
+  const service = new MemoryService(new Context());
+  const header = buildSessionHeader("auto-policy-lifecycle" as any);
+  const open = (events?: readonly import("@deepseek-ai/dsh-session").SessionEvent[]) => {
+    const log = checkSessionLog(header.id, header, events, undefined, "snapshot");
+    return Session.fromData(new ArraySessionData(log, service), { mode: events ? "restore" : "create" });
+  };
+  const session = open();
+  const state = runtime().beginTurn("auto-policy-lifecycle", 1);
+  session.append([["user/message", messages.auto() as any, { surfaceOp: "append" }]]);
+  assert.equal(searchModeStepMessage(state, 1, messages, session.deriveMessages()), undefined);
+  const restored = open(JSON.parse(JSON.stringify(await session.readEvents())));
+  assert.equal(searchModeStepMessage(state, 1, messages, restored.deriveMessages()), undefined);
+  const nodes = [...restored.surface.nodes];
+  restored.append([["user/message", createUserMessage({
+    content: [{ type: "text", text: "Summary of the previous conversation" }],
+    source: { kind: "plugin", plugin: "compaction" },
+  }), {
+    surfaceOp: { op: "replace", startSeq: nodes[0], endSeq: nodes[nodes.length - 1] },
+    sourceEventSeqs: nodes,
+  }]]);
+  assert.ok((await restored.readEvents()).some((e) => e.type === "user/message" && JSON.stringify(e.data).includes(SEARCH_AUTO_TEXT)),
+    "the old policy remains in the durable log but is no longer model-visible");
+  const replacement: any = searchModeStepMessage(state, 2, messages, restored.deriveMessages());
+  assert.equal(replacement.content[0].text, SEARCH_AUTO_TEXT);
+  restored.append([["user/message", replacement, { surfaceOp: "append" }]]);
+  assert.equal(searchModeStepMessage(state, 3, messages, restored.deriveMessages()), undefined);
 });
 
 test("setMode(required) freezes the flag for the CURRENT turn only", () => {
@@ -133,26 +218,13 @@ test("setMode(auto) clears the entry back to auto", () => {
   assert.equal(r.beginTurn("s1", 1).required, false);
 });
 
-test("clear drops mode and turn state (explicit full reset)", () => {
+test("clear drops mode and turn state (agent disposed)", () => {
   const r = runtime();
   r.setMode("s1", "required");
   r.beginTurn("s1", 1);
   r.clear("s1");
   assert.equal(r.getMode("s1"), "auto");
   assert.equal(r.getTurn("s1"), undefined);
-});
-
-test("clearTurnState drops the turn but keeps the session mode", () => {
-  const r = runtime();
-  r.setMode("s1", "off");
-  r.beginTurn("s1", 4);
-  r.markAnnounced("s1", "off");
-
-  r.clearTurnState("s1");
-
-  assert.equal(r.getTurn("s1"), undefined, "turn bookkeeping is per agent instance");
-  assert.equal(r.getMode("s1"), "off", "the mode is a session preference, not agent state");
-  assert.equal(r.announcedMode("s1"), "off", "the notice is still in the transcript");
 });
 
 test("view reports mode and availability", () => {
@@ -398,8 +470,9 @@ test("auto turns get the optional-use criterion, never the requirement", () => {
   assert.ok(SEARCH_AUTO_TEXT.includes("not required"), "auto must not read as a requirement");
   assert.ok(SEARCH_AUTO_TEXT.includes("otherwise answer directly"), "the default must be stated");
 
-  // Later steps stay silent, and a missing turn state injects nothing.
-  assert.equal(searchModeStepMessage(turnState({ required: false, webSearchCompleted: true }), 2, messages), undefined);
+  // Later steps reuse the visible policy; missing state injects nothing.
+  assert.equal(searchModeStepMessage(turnState({ required: false, webSearchCompleted: true }), 2, messages,
+    [{ role: "user", ...(first as any).__built }]), undefined);
   assert.equal(searchModeStepMessage(undefined, 1, messages), undefined);
 });
 
@@ -429,187 +502,74 @@ test("slash /search and the UI button write the same runtime", () => {
   assert.equal(r.getMode(id), "auto");
 });
 
-
-
-// ---- announcement policy: standing states are not restated every turn ------
-// Regression cover for issue #17 ("智能联网判据被反复注入"): the injected notice
-// is a real UserMessage that stays in the transcript, so repeating it per turn
-// multiplied both the visible noise and the prompt tokens.
-
-test("shouldAnnounceMode: required restates every turn, standing states announce once", () => {
-  // `required` is a per-turn obligation: the previous turn's copy is stale.
-  assert.equal(shouldAnnounceMode("required", undefined), true);
-  assert.equal(shouldAnnounceMode("required", "required"), true);
-  assert.equal(shouldAnnounceMode("required", "auto"), true);
-
-  // `auto` / `off` describe the session, not this turn.
-  assert.equal(shouldAnnounceMode("auto", undefined), true, "first turn announces");
-  assert.equal(shouldAnnounceMode("auto", "auto"), false, "a second auto turn stays silent");
-  assert.equal(shouldAnnounceMode("auto", "off"), true, "a mode change announces");
-  assert.equal(shouldAnnounceMode("auto", "required"), true);
-
-  assert.equal(shouldAnnounceMode("off", undefined), true);
-  assert.equal(shouldAnnounceMode("off", "off"), false);
-  assert.equal(shouldAnnounceMode("off", "auto"), true);
-});
-
-test("announcedMode tracks what the transcript already carries", () => {
+test("off mode deduplicates consecutive turns, restores mode across session resume, and works without deriveMessages", async () => {
   const r = runtime();
-  assert.equal(r.announcedMode("s1"), undefined);
-  r.markAnnounced("s1", "auto");
-  assert.equal(r.announcedMode("s1"), "auto");
-  r.resetAnnouncement("s1");
-  assert.equal(r.announcedMode("s1"), undefined, "a rebuilt transcript forgets the notice");
-  r.markAnnounced("s1", "off");
-  r.clear("s1");
-  assert.equal(r.announcedMode("s1"), undefined, "a disposed agent drops it too");
-  // Sessions never share announcement state.
-  r.markAnnounced("a", "auto");
-  assert.equal(r.announcedMode("b"), undefined);
-});
-
-test("auto mode injects once per session, not once per turn (issue #17)", () => {
-  const { calls, createUserMessage } = captureFactory();
-  const messages = createSearchModeMessages(createUserMessage);
-  const r = runtime();
-
-  // Five consecutive auto turns, each starting at step 1.
-  const injected: unknown[] = [];
-  let announced = r.announcedMode("s-auto");
-  for (let turn = 1; turn <= 5; turn += 1) {
-    const state = r.beginTurn("s-auto", turn);
-    const a = searchModeAnnouncement(state, 1, messages, announced);
-    if (a) {
-      injected.push(a.message);
-      announced = a.mode;
-      r.markAnnounced("s-auto", a.mode);
-    }
-  }
-
-  assert.equal(injected.length, 1, "only the first auto turn injects the criterion");
-  assert.equal(calls.length, 1, "exactly one UserMessage is built for the session");
-  assert.equal((calls[0].content as Array<{ text: string }>)[0].text, SEARCH_AUTO_TEXT);
-});
-
-test("a mode change re-announces; returning to a mode does too", () => {
-  const messages = createSearchModeMessages(() => "M");
-  const r = runtime();
-
-  const auto1 = searchModeAnnouncement(r.beginTurn("s", 1), 1, messages, r.announcedMode("s"));
-  assert.equal(auto1?.mode, "auto");
-  r.markAnnounced("s", auto1!.mode);
-
-  const auto2 = searchModeAnnouncement(r.beginTurn("s", 2), 1, messages, r.announcedMode("s"));
-  assert.equal(auto2, undefined, "same mode, nothing to say");
-
-  r.setMode("s", "off");
-  const off = searchModeAnnouncement(r.beginTurn("s", 3), 1, messages, r.announcedMode("s"));
-  assert.equal(off?.mode, "off", "switching to off announces the notice");
-  r.markAnnounced("s", off!.mode);
-
-  r.setMode("s", "auto");
-  const back = searchModeAnnouncement(r.beginTurn("s", 4), 1, messages, r.announcedMode("s"));
-  assert.equal(back?.mode, "auto", "switching back restates the criterion");
-});
-
-test("required mode still restates the obligation on every turn", () => {
-  const messages = createSearchModeMessages(() => "M");
-  const r = runtime();
-  r.setMode("s-req", "required");
-
-  for (const turn of [1, 2, 3]) {
-    const a = searchModeAnnouncement(r.beginTurn("s-req", turn), 1, messages, r.announcedMode("s-req"));
-    assert.equal(a?.mode, "required", `turn ${turn} must carry the requirement`);
-    r.markAnnounced("s-req", a!.mode);
-  }
-});
-
-test("searchModeAnnouncement stays silent outside step 1 and without turn state", () => {
-  const messages = createSearchModeMessages(() => "M");
-  const r = runtime();
-  assert.equal(searchModeAnnouncement(undefined, 1, messages, undefined), undefined);
-  assert.equal(searchModeAnnouncement(r.beginTurn("s", 1), 2, messages, undefined), undefined);
-});
-
-// ---- agent lifecycle: the mode is session state, not agent state -----------
-// Compaction disposes the agent and registers a new one for the SAME session.
-// Wiping the mode on disposal made 始终联网 / 关闭联网 silently revert to 智能联网
-// after every compaction.
-
-/** Minimal host + agent stand-ins for installSearchModeRuntime. */
-function lifecycleHarness() {
-  const hostListeners = new Map<string, any>();
+  const history: unknown[] = [];
+  const listeners = new Map<string, (...args: any[]) => any>();
+  let cleanup: (() => void) | undefined;
+  let restrictedCount = 0;
   const ctx: any = {
-    on: (event: string, listener: any) => {
-      hostListeners.set(event, listener);
-      return () => {};
+    on: (event: string, listener: (...args: any[]) => any) => {
+      listeners.set(event, listener);
+      return () => listeners.delete(event);
     },
   };
-  const runtime = new SearchModeRuntime(() => true);
-  const messages = createSearchModeMessages(() => "M");
-  installSearchModeRuntime(ctx, { searchAvailable: () => true }, runtime, messages);
-
-  const enter = async (agentListeners: Map<string, any>, turn: number) =>
-    agentListeners.get("agent/pre-step")({ turn, step: 1 }, async () => ({ kind: "enter", messages: [] }));
-
-  /** Register an agent the way the host does, returning its disposal hook. */
-  const register = (id: string, source: "startup" | "resume" | "clear" | "compact") => {
-    const agentListeners = new Map<string, any>();
-    let dispose: (() => void) | undefined;
-    const agent = {
-      id,
-      ctx: {
-        on: (event: string, listener: any) => {
-          agentListeners.set(event, listener);
-          return () => {};
+  const agent: any = {
+    id: "s-resume-off",
+    session: { deriveMessages: () => history },
+    ctx: {
+      on: ctx.on,
+      effect: (fn: () => () => void) => { cleanup = fn(); },
+      tools: {
+        restrict: () => {
+          restrictedCount++;
+          return () => { restrictedCount--; };
         },
-        effect: (fn: () => any) => {
-          dispose = fn() ?? (() => {});
-        },
-        tools: {},
       },
-      steer: () => {},
-      cancel: () => {},
-    };
-    hostListeners.get("agent/created")({ agent, source });
-    return { agentListeners, dispose: () => dispose?.() };
+    },
+  };
+  const messages = createSearchModeMessages((input) => ({ role: "user", ...(input as object) }));
+  const dispose = installSearchModeRuntime(ctx, { searchAvailable: () => true }, r, messages);
+  listeners.get("agent/created")!({ agent });
+
+  const step = async (turn: number, stepNum = 1) => {
+    const result = await listeners.get("agent/pre-step")!({ turn, step: stepNum }, async () => ({ kind: "enter", messages: ["q"] }));
+    history.push(...result.messages);
+    return result.messages.filter((m: any) => m !== "q");
   };
 
-  return { runtime, register, enter };
-}
+  try {
+    r.setMode("s-resume-off", "off");
+    assert.equal((await step(1)).length, 1, "first off turn injects notice");
+    assert.equal((await step(2)).length, 0, "consecutive off turn reuses visible notice");
+    assert.equal(restrictedCount, 1);
 
-test("agent disposal keeps the session mode (compaction must not reset it)", () => {
-  const { runtime, register } = lifecycleHarness();
-  const first = register("sess-1", "startup");
-  runtime.setMode("sess-1", "required");
+    // Simulate host restart / agent disposal & resume:
+    cleanup!();
+    assert.equal(r.getMode("s-resume-off"), "auto", "disposed agent cleared in-memory mode");
+    listeners.get("agent/created")!({ agent });
+    assert.equal(r.getMode("s-resume-off"), "off", "resumed session restores off mode from history");
+    assert.equal(restrictedCount, 1, "resumed off session immediately restricts web tools");
+    assert.equal((await step(3)).length, 0, "resumed off session does not duplicate notice");
 
-  first.dispose();
-
-  assert.equal(runtime.getMode("sess-1"), "required", "disposal is not a mode reset");
-  assert.equal(runtime.getTurn("sess-1"), undefined, "turn bookkeeping is dropped");
+    // Older host without session.deriveMessages: must not throw and must deduplicate auto/off
+    cleanup!();
+    const legacyAgent: any = {
+      id: "s-legacy",
+      ctx: { on: ctx.on, effect: (fn: () => () => void) => { cleanup = fn(); } },
+    };
+    listeners.get("agent/created")!({ agent: legacyAgent });
+    const legacyStep = async (turn: number) => {
+      const res = await listeners.get("agent/pre-step")!({ turn, step: 1 }, async () => ({ kind: "enter", messages: ["q"] }));
+      return res.messages.filter((m: any) => m !== "q");
+    };
+    assert.equal((await legacyStep(1)).length, 1, "legacy host injects initial auto criterion");
+    assert.equal((await legacyStep(2)).length, 0, "legacy host deduplicates consecutive auto turns");
+  } finally {
+    cleanup?.();
+    dispose();
+  }
 });
 
-test("a rebuilt transcript re-announces; a resumed one does not", async () => {
-  const { runtime, register, enter } = lifecycleHarness();
 
-  // Fresh session, auto mode: the criterion is announced once.
-  const first = register("sess-a", "startup");
-  const turn1 = await enter(first.agentListeners, 1);
-  assert.equal(turn1.messages.length, 1, "first auto turn announces");
-  const turn2 = await enter(first.agentListeners, 2);
-  assert.equal(turn2.messages.length, 0, "second auto turn stays silent");
 
-  // Resume keeps the transcript, so the notice is still there.
-  first.dispose();
-  const resumed = register("sess-a", "resume");
-  const afterResume = await enter(resumed.agentListeners, 3);
-  assert.equal(afterResume.messages.length, 0, "resume must not duplicate the notice");
-
-  // Compaction rebuilds the transcript: the notice may be gone, so restate it.
-  resumed.dispose();
-  const compacted = register("sess-a", "compact");
-  const afterCompact = await enter(compacted.agentListeners, 4);
-  assert.equal(afterCompact.messages.length, 1, "compaction restates the policy once");
-  const nextTurn = await enter(compacted.agentListeners, 5);
-  assert.equal(nextTurn.messages.length, 0, "and only once");
-});

@@ -1,338 +1,276 @@
 <div align="center">
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/A3Boy/dsh-web-tools/main/assets/logo.png" alt="dsh-web-tools" width="160" />
+  <img src="https://raw.githubusercontent.com/A3Boy/dsh-web-tools/main/assets/logo.png" alt="dsh-web-tools" width="140" />
 </p>
 
 # dsh-web-tools
 
-让 DeepSeek Harness 拥有直连全网与社媒平台的搜索与抓取能力。
+**为 DeepSeek Harness (DSH) 与 MCP 客户端提供稳定、好用的联网搜索与网页阅读能力**
 
-**9 大 Web Provider 原生能力适配 · SearchHints 语义编译 · 多源自动容灾 · 小红书 / Twitter X 平台检索**
+多搜索源自动故障切换 · 自定义搜索接口接入 · 长网页按需精读 (`web_read`) · 小红书 / X 本地浏览器直连 · 独立 MCP 服务
 
 <p align="center">
-  <a href="https://github.com/A3Boy/dsh-web-tools/stargazers">
-    <img src="https://img.shields.io/github/stars/A3Boy/dsh-web-tools?style=flat-square&label=Stars" alt="GitHub Stars" />
+  <a href="https://github.com/A3Boy/dsh-web-tools/releases">
+    <img src="https://img.shields.io/github/v/release/A3Boy/dsh-web-tools?style=flat-square&label=Release" alt="Latest Release" />
   </a>
   <a href="LICENSE">
     <img src="https://img.shields.io/badge/License-MIT-2ea44f?style=flat-square" alt="MIT License" />
   </a>
-  <a href="https://github.com/deepseek-ai/deepseek-harness">
-    <img src="https://img.shields.io/badge/DeepSeek%20Harness-Web%20Runtime-4D6BFE?style=flat-square" alt="DeepSeek Harness" />
-  </a>
-  <img src="https://img.shields.io/badge/TypeScript-5.x-3178C6?style=flat-square&logo=typescript&logoColor=white" alt="TypeScript" />
+  <img src="https://img.shields.io/badge/Node.js-22%2B-339933?style=flat-square&logo=node.js&logoColor=white" alt="Node.js 22+" />
+  <img src="https://img.shields.io/badge/Tests-700%2B%20Passing-brightgreen?style=flat-square" alt="Tests" />
 </p>
 
-[English](README.md) | **简体中文**
+[English](README.md) | **简体中文** · [中文更新日志](CHANGELOG.zh-CN.md)
 
 </div>
 
-## 它解决什么问题
+---
 
-当联网能力只依赖一个 Web Provider 时，额度耗尽、限流或服务异常都可能直接中断检索；而简单接入多个搜索 API，往往又只能使用它们共同支持的基础能力，没有真正发挥不同搜索源各自擅长的搜索模式、分类、时效、域名策略和正文提取能力。
+> [!WARNING]
+> **小红书与 Twitter / X 账号安全提醒**
+> 小红书检索会直接驱动你本地登录的浏览器窗口执行搜索、滚动和翻页。平台对自动化操作有严格风控，**高频或连续调用存在账号被限流甚至封禁的风险**。请务必**使用小号登录、控制检索频率、谨慎使用**；Twitter / X 同样受账号访问速率限制影响。不使用社媒检索时，可在设置页随时关闭对应平台开关。
 
-dsh-web-tools 将 Exa、Tavily、Firecrawl、Parallel、Brave、You.com、Jina、Keenable、SearXNG，以及小红书、Twitter / X 接入 DSH 标准 `web_search` / `web_fetch`。
+## 它解决什么问题？
 
-在统一 DSH 工具接口的同时，dsh-web-tools 通过 SearchHints 归一化查询意图，再针对不同 Provider 分别编译为其支持的原生参数，尽可能使用各家的分类、时效、域名、地区、深度搜索与正文提取能力；同时通过多 API Key、Provider Fallback 和平台专用浏览器会话，提高整个联网链路的可用性。
+给大模型接联网工具时，最容易踩这几个坑：
+
+1. **只接一家 API 容易断**：Key 额度用完、遇到 429 限流或网络抽风，整轮对话就直接报错。
+2. **国内/自建接口不好接**：想用智谱、博查、自建 SearXNG 或公司内网检索接口，默认没入口，还得自己改代码。
+3. **长网页把上下文塞爆**：直接 `web_fetch` 抓一篇几万字的技术文档，Token 消耗大，模型还容易看漏重点。
+4. **社媒内容搜不到**：普通搜索引擎拿不到小红书笔记详情、评论区讨论或 X 推文上下文。
+
+`dsh-web-tools` 把这几件事打包做好了：
+
+- **三个现成工具**：`web_search`（联网搜索）、`web_fetch`（抓整页正文）、`web_read`（只挑和问题相关的段落 + 目录大纲）。
+- **10 家内置搜索源 + 自定义接口**：支持 Exa、Tavily、Serper (Google)、Brave、Firecrawl、Keenable、You.com、Jina、Parallel、SearXNG；也支持直接在设置面板里配置**智谱 Web Search**、**博查**、Elasticsearch 或任意 JSON 搜索接口。
+- **失败自动换源 & 多 Key 轮换**：一家超时、限流或没搜到结果，自动切下一家；同一个源可以填多个 API Key 轮流用。
+- **既能当 DSH 插件，也能当独立 MCP 服务**：除了在 DSH Web 里开箱即用，还自带 `dsh-web-tools-mcp` 命令行服务，Cursor、Claude Code、Claude Desktop、Windsurf 都能直接接入。
 
 ---
 
-**核心亮点**：
+## 快速上手
 
-- **9 大 Web Provider 原生能力深度适配**：保持统一 `web_search` / `web_fetch` 接口，但不把不同搜索源压成最低公共能力。针对 Exa、Tavily、Firecrawl、Parallel、Brave、You.com、Jina、Keenable、SearXNG 分别适配搜索类型、时效、域名策略、地区语言、深度检索与正文提取能力。
-- **SearchHints → Provider-specific 参数编译**：将 Query 中的技术 / 论文 / 新闻、时效、域名、地区与语言等搜索意图归一化，再按不同 Provider 的能力映射为各自原生参数；整个过程由确定性代码完成，不增加额外 LLM 调用。
-- **小红书与 Twitter / X 平台来源**：两个平台均通过独立的本地浏览器 Profile 提供已登录站内搜索、详情抓取，以及页面实际返回的评论或回复。
-- **多搜索源调度与自动容灾**：支持多 API Key 分配、鉴权失败切换、429 冷却、Ordered / Round-Robin / Random 路由，以及可配置 Provider Fallback。
-- **DSH 原生工具集成**：直接复用标准 `web_search` / `web_fetch`，模型侧无需学习额外工具，同时提供会话级「联网搜索」模式。
+### 本分支的搜索增强
 
-```text
-                         DSH Agent
-                            │
-                 web_search / web_fetch
-                            │
-                            ▼
-                       SearchHints
-            topic / freshness / domains
-               locale / cleanQuery ...
-                            │
-                 Provider-specific
-                    compilation
-                            │
-      ┌────────┬─────────┬───────────┬──────────┐
-      │  Exa   │ Tavily  │ Firecrawl │ Parallel │ ...
-      │        │         │           │          │
-      │category│ topic   │ github    │objective │
-      │ date   │ chunks  │ research  │ policy   │
-      │domains │ time    │ tbs       │ queries  │
-      └────────┴─────────┴───────────┴──────────┘
+本分支基于上游 0.5.2，开发与测试使用 DSH 0.3.0-rc.2。安装时请使用本分支的代码，下文的上游安装地址不含这些改动。
 
-```
+- 在查询末尾写 `country:de` 或 `region=jp` 可指定搜索地区。显式指令优先于文本推断，实际效果取决于搜索源。
+- Exa 支持 `lite`，旧设置 `fast` 和 `instant` 会映射到 `lite`，`deep-reasoning` 会映射到 `deep`。搜索结果会保留 Exa 返回的提示。
+- 搜索源拒绝请求参数时，降级策略允许继续尝试下一个可用源。配置错误仍会中止。
 
-<p align="center">
-  <img src="https://raw.githubusercontent.com/A3Boy/dsh-web-tools/main/assets/searchOrderAndRouting.png" width="900" alt="dsh-web-tools 搜索策略与多源调度" />
-</p>
-
-### 查询指令
-
-DSH 的 `web_search` 只接受 `queries: string[]`，因此搜索约束直接写在 query 里，并在真正请求前被剥离：
-
-| 指令 | 示例 | 作用 |
-|---|---|---|
-| `country:<code>` / `region:<code>` | `solar subsidies country:de` | 指定 Provider 的国家参数。接受 ISO 3166-1 alpha-2 代码（`de`、`us`、`gb`）或英文国名（`germany`、`united kingdom`）。 |
-| `site:example.com` / `-site:example.com` | `site:reuters.com OpenAI` | 强制包含 / 排除域名 |
-| `after:YYYY-MM-DD` / `before:YYYY-MM-DD` | `OpenAI news after:2026-01-01` | 显式日期范围 |
-
-国家参数的优先级（从高到低）：模型显式写出的 `country:` 指令 → query 文本中提到的国家 → Provider 自身默认（完全不下发该参数）→ 该 Provider 拒绝请求时切换到下一个搜索源。无法识别的代码会被忽略而不是下发，查询照常执行，工具返回结果里会说明该指令被丢弃。
-
-## 9 大 Web Provider 原生能力深度适配
-
-统一的是 DSH 的工具接口和搜索语义，不统一的是各家 Provider 的能力。
-
-dsh-web-tools 通过 SearchHints 表达查询意图，再针对不同 Provider 分别构造请求，而不是把所有搜索源压缩成一套最低公共参数。
-
-例如，同样是“搜索最近一周的 AI 编程资料”：
-
-* **Exa**：映射分类、ISO 日期范围与域名限制；
-* **Firecrawl**：技术查询映射至 `github` 分类，研究类查询映射至 `research`，并结合 `tbs` 时效过滤；
-* **Parallel**：组合 `objective`、`search_queries` 与 `source_policy`；
-* **Brave Search**：映射 freshness、国家与搜索语言，并优先使用 LLM Context；
-* **You.com**：通过 `boost_domains` 对指定域名进行软加权。
-
-这些适配全部由确定性代码完成，不会为了选择 Provider 参数再额外调用一次 LLM。
-
-* **Exa**：精确分类映射（publication / news / financial report）、ISO 日期范围与域名限制。
-* **Firecrawl**：代码与技术查询映射至 `github` 分类，论文与学术查询映射至 `research`，并支持 `tbs` 时效、域名限制与 Clean Markdown 抓取。
-* **Parallel**：双层语义优化（`objective` 软引导 + `search_queries` 纯净词）与 `source_policy` 域名/时效过滤。
-* **Tavily**：支持 `basic` / `advanced` / `fast` / `ultra-fast` 搜索深度；`basic`、`advanced`、`fast` 模式支持 `chunks_per_source` 分块控制，并映射 `news` / `finance` 话题、日期区间、国家与域名约束。
-* **Brave Search**：LLM Context 预提取端点，支持 `pd/pw/pm/py` 时效、国家与搜索语言。
-* **You.com**：原生 **`boost_domains`** 软加权支持，时效与地区国家过滤。
-* **Jina**：搜索关键词降噪与 ReaderLM-v2 高精度 Markdown 正文解析。
-* **SearXNG**：自建元搜索支持 `categories` (it/science/news) 与 `time_range`。
-* **Keenable**：Web 搜索，支持 `site` 域名限定与 `published_after` / `published_before` 日期过滤。
-* **原生与通用正文提取 (`web_fetch`)**：配置 Tavily、Exa、Firecrawl、Parallel、You.com、Jina 时自动优先调用其原生云端提取接口；未配置或失败时，以及使用 SearXNG / Brave 时，自动平滑回退至**插件内置通用 HTTP 抓取器**（基于 Defuddle 纯本地 Markdown 解析与 SSRF / DNS 安全防护），无需额外配置或购买第三方 Fetch Key。
-
----
-
-## 平台搜索源（小红书与 Twitter / X）
-
-区别于通用搜索引擎，插件通过专用浏览器会话直接连接社媒平台：
-
-* **原生独立浏览器会话架构**：
-  * 基于本机已安装的 Edge / Chrome 专用 Profile 与 CDP 通信。
-  * **0 浏览器扩展、0 Playwright / Chromium 外部打包**。Cookie 由专用浏览器 Profile 管理，插件不会将其写入配置、日志或中转服务；浏览器仍会按正常认证流程发送给对应平台。
-
-* **小红书**：
-  * **笔记详情与评论抓取 (`web_fetch`)**：通过专用浏览器 Profile 解析 `__INITIAL_STATE__` 结构化数据并自动 DOM 兜底，保留完整 `xsec_token` 签名 URL；页面成功加载评论数据时，同时逐条提取一级评论与已返回的楼中楼回复。
-  * **站内搜索发现 (`web_search`)**：默认使用已登录浏览器，从 `/explore` 的真实搜索框进入，只输入清洗后的主题词，不带平台名或 `site:` 限定；同时区分登录墙、安全验证和真实退出登录。排查浏览器问题时可通过 `XHS_NATIVE_SEARCH=0` 临时关闭。
-
-* **Twitter / X**：
-  * **原生搜索、推文详情与回复**：通过 CDP 捕获 X Web 客户端自身的 GraphQL 数据流（SearchTimeline / TweetDetail），结构化解析目标推文及其回复树，并以 DOM 作为补充与兜底；支持 `from:`、`since:`、`until:` 等搜索算子。
-
-单次详情抓取最多附带 30 条评论或回复，单条内容最多保留 800 个字符；仍有后续分页或楼中楼内容时会明确标记为截断，避免无界占用模型上下文。
-
-> **能力边界说明**：对于正文主要位于图片中的小红书笔记，目前会返回标题、文字描述、互动数据、图片数量以及页面已加载的评论，但暂不识别图片中的文字，也不会自动抓取全部评论分页。
-
-Agent 使用 `小红书:` 或 `X:` 作为平台路由前缀。前缀只负责选择平台，插件会在实际站内搜索前移除它；例如 `小红书: DeepSeek Harness` 最终输入小红书搜索框的是 `DeepSeek Harness`。
-
-* **通用 Web 降级 (Web Fallback)**：平台来源未启用、运行时暂不可用或发生可重试故障时，改由已配置的通用搜索或抓取 Provider 处理；登录失效、访问受限、站内搜索受限、无效详情地址等非重试错误会直接返回，不会用索引内容冒充原生站内结果、详情或评论。
-* **登录态自动验证**：Cookie 只作为第一层门槛。小红书要求同时存在 `a1` 与 `web_session`，随后还会通过交互浏览器稳定检查 `/explore` 的真实页面状态；可见登录墙会使旧 Session 立即失效并重新显示登录入口。搜索提交后的独立登录墙会直接标记为 `search-restricted`，不会再用网页索引结果掩盖站内搜索失败。
-
-<p align="center">
-  <img src="https://raw.githubusercontent.com/A3Boy/dsh-web-tools/main/assets/platformSessions.png" width="900" alt="小红书与 Twitter X 登录态自动验证" />
-</p>
-
----
-
-## 自定义搜索源与地址覆盖 (Issue #9)
-
-除了内置的 9 大搜索源与社交媒体平台外，插件完整支持**自定义搜索源 (Custom Search Providers)** 与**内置源地址自定义**：
-
-* **内置源地址覆盖与恢复**：
-  * 全部 9 大内置搜索源（Exa、Tavily、Firecrawl、Brave、You、Parallel、Jina、Keenable、SearXNG）均支持自定义服务地址（例如自建 API 网关、代理镜像）。
-  * 精确保留路径前缀（如 `/v1`、`/v2`），并在跨域名变更时进行凭证保护提示，支持随时一键恢复官方默认地址。
-* **三条并列接入路径（单弹窗渐进式配置）**：
-  * **兼容已有搜索接口**：遵循标准 Tavily JSON POST 规范，免配任何字段映射，适合快速接入各开源代理镜像或兼容网关。
-  * **使用协议模板**：预设 SearXNG JSON 等标准元搜索协议（`GET /search?format=json`），默认开箱免密钥，自动映射结果。
-  * **自定义 JSON 接口**：支持自研知识库、内网搜索网关或任意未收录的 RESTful API，开放完整自定义能力：
-    * **自定义请求头 (Headers)**：自由添加额外的 HTTP 请求头，支持 `{{apiKey}}`、`{{query}}` 占位符。
-    * **嵌套 JSON 请求体模板 (`bodyTemplate`)**：POST 模式下支持编写任意嵌套的 JSON 请求体（如 `{"query": "{{query}}", "limit": "{{maxResults}}"}`），无需编写脚本代码。
-    * **URL 参数模板 (`paramsTemplate`)**：GET 或 Query 编码下支持灵活的 URL 查询参数模板与占位符映射。
-    * **声明式结果字段映射**：非执行式点路径映射（`itemsPath`、`urlPath`、`titlePath`、`snippetPath` 等），严格防御原型污染。
-    * **单次安全插值**：采用全局单次正则替换，杜绝用户搜索词内嵌占位符导致的凭证泄漏隐患。
-    * **实时语法校验**：JSON 请求体模板输入错误时前端实时标红提示，并禁用测试与保存，杜绝残留旧配置。
-* **凭证与密钥轮换**：
-  * 支持 Bearer Token、自定义 API Key Header、HTTP Basic（账号密码独立存储并带写入失败回滚补偿）或无需认证模式。
-  * 凭证由 DSH 凭证服务统一安全管理，配置视图中永不回显真实密钥，支持多 Key 轮换与健康冷却隔离。
-* **草稿测试与搜索调度**：
-  * 支持在保存前对草稿即时发起「测试搜索」，验证连通性、延迟与结果解析，测试不会污染正式环境的健康状态与熔断计数。
-  * 保存后可一键加入当前搜索策略，与内置搜索源共同享受顺序/轮询/随机路由与自动 Fallback 容灾。
-* **分级安全授权与出站防护 (SSRF Defense)**：
-  * **开箱即用免确认**：公网 HTTPS 目标及默认自建 SearXNG（`127.0.0.1:8080`、`localhost:8080`）内置预授权，零多余弹窗。
-  * **操作员一键确认 (409 Conflict 机制)**：对本地私网（RFC 1918）、未加密明文 HTTP 以及内网 DNS 解析到私有 IP 的自定义域名（通过 `resolvesToPrivateIp()` 自动探查），在测试或保存时弹出确认提示，用户点击确认后仅为该特定 `host:port` 签发出站许可，坚决拒绝静默自动授权。
-  * **共享端点授权生命周期自动管理**：系统通过 `managedBy: "custom-source"` 与引用计数跟踪授权；多个搜索源共享同一内网地址时安全复用，最后一个源删除或移走后自动撤销，绝不残留孤立授权，同时绝对不影响系统预设规则。
-  * **云元数据与链路本地硬拦截（绝对不可豁免）**：`169.254.0.0/16`、`fe80::/10` 全段（涵盖 `fe80::` 至 `febf::`）、IPv4-mapped 十六进制与点分十进制变体（`::ffff:a9fe:a9fe` 等）与 IMDSv6 地址在底层传输层无条件拦截，即使用户手动赋予授权也直接阻断。
-  * **代理自适应与套接字绑定**：Windows 系统代理环境下，公网自定义 API 自动通过 `undici.ProxyAgent` 隧道出站；内网与回环请求强制直连并锁定 DNS 预检 IP，杜绝 DNS Rebinding 风险。
-  * **配置平面对端校验**：管理接口基于真实 TCP Socket `remoteAddress` 进行物理层校验，严格防范 Host 请求头伪造。
-
----
-
-## 调度策略与容灾机制
-
-* **多 API Key 负载与容灾**：支持为单个 Provider 配置多个 API Key，并发调用优先分配低 `inFlight` 的 Key，鉴权失败自动切换备用 Key。
-* **确定性 Provider Fallback**：遇到网络异常、超时、5xx 服务端错误、429 限流或配额耗尽时，自动降级至链条中的下一搜索源。
-* **429 Retry-After 临时冷却**：遭遇限流并携带 `Retry-After` 时触发零请求冷却，避免在冷却期内产生无效请求。
-* **搜索路由策略**：`web_search` 支持顺序模式（Ordered）、轮询模式（Round-Robin）和随机模式（Random）；`web_fetch` 始终按可抓取 Provider 的确定性链条执行。
-* **会话级联网控制 (Search Mode)**：输入框集成单入口紧凑切换器（单按钮 + 极简下拉菜单），提供三档确定性检索模式（默认「智能联网」）：
-  * **智能联网 (Smart)**：弹性语义决策。由 Agent 根据上下文问题意图，自主判断是否调起外部网络检索。
-  * **始终联网 (Always)**：强一致性知识校验。要求 Agent 每轮对话至少完成一次有效的外部检索或内容深抓，确保回答具备外部权威可溯源依据。
-  * **关闭联网 (Off)**：确定性物理隔离。彻底抛弃依赖弱提示词（System Prompt）容易被模型忽略的弊端，采用**底层运行时三重物理拦截**（从可用工具集中动态剔除 `web_search` / `web_fetch`、单调守卫 Monotonic Guard 强行阻断历史惯性调用、向模型说明当前限制），由宿主环境硬性判定，确保绝不产生外部网络请求。
-
-  模式属于**会话状态而非 Agent 状态**：宿主每次压缩上下文都会重建 Agent，选中项会跨这次重建保留，而不是静默退回「智能联网」。每个模式注入的都是真实的用户消息，因此「智能联网」与「关闭联网」**每个会话只声明一次**——仅在切换模式、清空会话或压缩上下文之后补一次；「始终联网」则每轮重申，因为「本轮必须联网」只对本轮成立。
-
-<div align="center">
-  <table>
-    <thead>
-      <tr>
-        <th align="center">交互菜单 (Picker Menu)</th>
-        <th align="center">三态激活视觉呈现 (Active States)</th>
-      </tr>
-    </thead>
-    <tbody>
-      <tr>
-        <td align="center" width="55%">
-          <img src="assets/search-mode-menu.png" width="290" alt="联网模式切换菜单" />
-        </td>
-        <td align="center" width="45%">
-          <img src="assets/search-mode-smart.png" height="28" alt="智能联网 (Smart)" /><br/>
-          <sub><b>智能联网</b>：按需自适应检索（默认）</sub><br/><br/>
-          <img src="assets/search-mode-always.png" height="28" alt="始终联网 (Always)" /><br/>
-          <sub><b>始终联网</b>：强求证高亮激活</sub><br/><br/>
-          <img src="assets/search-mode-off.png" height="28" alt="关闭联网 (Off)" /><br/>
-          <sub><b>关闭联网</b>：运行时硬性阻断</sub>
-        </td>
-      </tr>
-    </tbody>
-  </table>
-</div>
-
-* **智能代理分流与内网直连 (Intranet Proxy Bypass)**：完整支持 Windows 系统代理及 `HTTP_PROXY` / `HTTPS_PROXY` / `NO_PROXY` 环境变量。内置 **DNS 预检与私网智能旁路**，公网请求正常走代理通道，而本地回环及解析至私网地址（RFC 1918）的自建搜索源（如局域网自建 SearXNG 或私有网关）自动采用底层直连拨号，彻底消弭开启系统代理时内网服务不可达的拓扑冲突。
-
----
-
-## 安装与更新
-
-**DSH 版本支持**：`0.1.0-rc.6` 起，包含 `0.2.0-rc.x`、`0.2.1-rc.x` 与 `0.2.2-rc.x`（`latest` / `next` 两条线均已验证）。版本要求写在 `engines.dsh` 中，DSH 0.2.1 起**优先按该字段判定**，不再看 `@deepseek-ai/dsh*` 的 peer 范围；升级 DSH 后若插件未激活，先执行一次 `dsh plugin --profile web update dsh-web-tools`。
+### 方式一：在 DeepSeek Harness (DSH) 中安装
 
 ```bash
 # 安装插件
 dsh plugin --profile web add github:A3Boy/dsh-web-tools
 
-# 更新插件
+# 后续更新到最新版
 dsh plugin --profile web update dsh-web-tools
-
-# 卸载插件
-dsh plugin --profile web remove dsh-web-tools
-
 ```
 
-重启 `dsh web`，在左侧侧边栏进入：`Settings` → `Web Search`。
+安装完成后重启 `dsh web`，打开左侧 **设置 (Settings) → 网页搜索 (Web Search)**：
 
-### DSH 宿主兼容性
+1. 点开你有的搜索源，填入 API Key（自建 SearXNG 默认不需要填 Key）。
+2. 如果想接国内接口（如智谱、博查），点击列表右上角 **「添加自定义搜索源」**，顶部选对应预设模板，填好 Key 点「测试搜索」即可保存。
+3. 在「当前搜索策略」里可以拖动调整优先顺序，或切换调度方式。
 
-| DSH 宿主版本 | 状态 |
-| --- | --- |
-| `0.2.2-rc.3` | 支持（当前发布版本） |
-| `0.2.1-rc.2` | 支持 |
-| `0.2.0-rc.1` – `0.2.0` | 支持 |
-| `0.1.0-rc.6` – `0.1.7` | 支持 |
+**对话里的常用操作：**
+- **切换联网模式（快捷键 `Alt+S` 或输入 `/search`）**：
+  - **智能联网（默认）**：模型自己判断要不要查网，闲聊和写本地代码不乱搜，需要核实最新信息时自动搜。
+  - **始终联网**：每轮回答前至少调用一次联网工具。
+  - **关闭联网**：从当前会话彻底移除联网工具并拦截调用，适合纯本地保密对话（重开历史会话也会保留你上次设好的开关状态）。
+- **搜小红书 / X**：在问题前加 `小红书:` 或 `X:`（例如 `小红书: 京都三天两夜清静路线`），就会走本地社媒会话检索（**小红书请务必用小号、低频使用**）。
 
-兼容范围写在 `engines.dsh` 中。DSH 0.2.1 起**优先按该字段判定**，不再看 `@deepseek-ai/dsh*` 的 peer 范围，因此这里两者保持同步。注意 DSH 校验该范围时**启用预发布匹配**，`0.2.2-rc.3` 才得以通过；peer 范围里则显式追加了 `^0.2.2-0`，因为标准 SemVer 不会让预发布版本匹配，除非范围里出现了同一 `主.次.修订` 元组。
-
-0.2.1 系列有两处变更与插件直接相关：
-
-- **`webRuntime` 服务已被移除。** DSH 0.2.1 用 `webStartup` 取代它（监听地址与信任配置随之迁移）。本插件已不再注入该服务——插件若仍声明一个永远不会挂载的服务，会一直停在 pending 状态，导致所有供应商、设置接口与页面静默失效。
-- **DSH 自带了网页搜索设置页。** `插件` → `网页搜索设置`（区块 id `web-search`）用于配置 DeepSeek 官方的 Search / Fetch API，写入的正是本插件固定为 `dsh-web-tools` 的同一份 `web` 配置。在该页切换为 DeepSeek 供应商（或导出 `DSH_WEB_SEARCH_PROVIDER`）会绕过本插件，需要重新固定为 `dsh-web-tools` 才能恢复。本插件自己的页面仍在 `Settings` → `Web Search`（id `web-tools`）。
-
-0.2.2 系列把宿主的 Node.js 最低版本提高到 **24.9**，并把 loader 同步到 Cordis 4.1；两者对插件都不构成破坏。本插件使用的扩展点——`agent/pre-step`（waterfall，`{ kind: "enter", messages }`）、`agent/turn-stopping`（serial）、`agent.steer` / `agent.cancel`、`tools.restrict` / `tools.guard`——在 `0.2.2-rc.3` 中均未变化。0.2.2 确实存在的破坏性变更（`tools.resolve` / `executable` 迁移、提示词组装接口、Session Projection 注册改异步、`agent/request` 不再允许改路由）与本插件无关：这些接口一个都没用到。
-
-> 一处既有隐患，**不是** 0.2.2 引入的回归：`tools.restrict()` 在工具名不是已知全局工具时会抛错。若宿主因缺少联网凭据而不下发 `web_search` / `web_fetch`，把 Search Mode 切到 **Off** 时第一层拦截可能无法生效；此时 `tools.guard()` 那一层仍会拒绝调用。
+<p align="center">
+  <img src="https://raw.githubusercontent.com/A3Boy/dsh-web-tools/main/assets/searchOrderAndRouting.png" width="860" alt="搜索源顺序与并发策略设置" />
+</p>
 
 ---
 
-## Provider 支持矩阵
+### 方式二：作为独立 MCP 服务接入（Cursor / Claude Code 等）
 
-| Provider | 搜索 (Search) | 抓取/提取 (Fetch / Extract) | 核心特性与深度适配能力 | 配额查询 (Quota) |
-| --- | --- | --- | --- | --- |
-| [Exa](https://exa.ai) | 支持 | 支持，`/contents` | 适配 Exa 3.0：语义检索 (`auto` / `lite` / `deep`，legacy 的 `fast` / `instant` / `deep-reasoning` 仍可用)、垂直分类映射、Query-aware 高亮切片（Dynamic Highlights 正式版）、响应 `notices` 透传给模型、ISO 日期范围与域名限制 | 控制台自查 |
-| [Tavily](https://tavily.com) | 支持 | 支持，`/extract` | 搜索深度 (`basic` / `advanced` / `fast` / `ultra-fast`)，前三种模式支持分块控制，并映射 `news` / `finance`、日期、国家与域名参数 | 官方 API |
-| [Firecrawl](https://firecrawl.dev) | 支持 | 支持，`/scrape` | 技术查询映射 `github` 分类、学术查询映射 `research`，支持 `tbs`、域名限制与 Clean Markdown 提取 | 官方 API |
-| [Parallel](https://parallel.ai) | 支持 | 支持，`/v1/extract` | 双层语义检索 (`advanced` / `basic` / `turbo`)、`objective` 软引导、`source_policy` 域名/时效过滤 | 控制台自查 |
-| [Brave Search](https://brave.com/search/api/) | 支持 | — | 默认优先 LLM Context 预提取模式，支持时效/区域语言过滤，不支持时自动回退 Classic 搜索 | 响应头自动捕获 |
-| [You.com](https://you.com) | 支持 | 支持，`/v1/contents` | 搜索高亮片段提取、原生 **`boost_domains`** 软加权、时效与国家过滤、Markdown 正文接口 | 官方 API |
-| [Jina](https://jina.ai) | 支持 | 支持，Reader | 搜索关键词降噪、ReaderLM-v2 高精度 Markdown 转换、Token 预算控制 | 尽力解析 |
-| [SearXNG](https://docs.searxng.org) | 支持 | — | 开源自托管元搜索引擎，映射 `categories` (it/science/news) 与受支持的 `time_range`，适配器无需 API Key | 由自建实例决定 |
-| [Keenable](https://keenable.ai) | 支持 | — | Web 搜索 API（`X-API-Key`），将首个限定域名映射为 `site`，时效日期映射为 `published_after` / `published_before`，返回 `published_at`；`web_fetch` 使用内置通用抓取器 | 仅控制台 |
-
-### 快速选型指南
-
-新安装默认首选 Provider 为 **Exa**；已有安装继续沿用已保存的 Provider 配置。
-
-| 需求场景 | 推荐首选 | 说明 |
-| --- | --- | --- |
-| **社媒内容发现 / 详情抓取** | **小红书 / Twitter / X** | 两个平台均支持已登录站内搜索、详情抓取，以及实际返回的评论或回复 |
-| **语义检索 / 技术文档** | **Exa** | 支持语义模式、分类、日期、域名与高亮参数 |
-| **预提取搜索上下文** | **Brave Search** | 优先使用 LLM Context，失败时回退 Classic Search |
-| **可调深度搜索与正文提取** | **Tavily** / **Parallel** | 提供 Provider 原生深度档位与内容提取接口 |
-| **正文转 Markdown** | **Firecrawl** / **Jina** | 支持正文提取、主内容过滤或 Reader 转换 |
-| **时效、地区与域名偏好** | **You.com** | 支持 freshness、地区语言和 `boost_domains` 参数 |
-| **自托管元搜索** | **SearXNG** | 使用用户自己的 SearXNG 地址，适配器不要求 API Key |
-| **Agent 检索 / 精炼摘要提取** | **Keenable** | 支持原生 `site` 域名限定与 `published_after` / `published_before` 发布日期过滤，高质量网页摘要抽取 |
-
----
-
-## 本地开发
+不装 DSH 也能单独使用。因为包托管在 GitHub，直接通过 GitHub 地址安装或克隆构建即可：
 
 ```bash
-pnpm install          # 安装依赖
-pnpm test             # 运行测试套件
-pnpm run typecheck    # 类型检查
-pnpm run build        # 编译构建 (产物输出至 lib/)
+# 方式 A：通过 GitHub 全局安装
+npm install -g github:A3Boy/dsh-web-tools
+dsh-web-tools-mcp
 
+# 方式 B：克隆仓库本地构建
+git clone https://github.com/A3Boy/dsh-web-tools.git
+cd dsh-web-tools
+npm install && npm run build
+node bin/mcp-server.js
 ```
 
----
+#### Cursor / Claude Desktop 配置示例
 
-## 常见问题
+在 `.cursor/mcp.json` 或 `claude_desktop_config.json` 中添加（挑你有的 API Key 填即可，不用全填）：
 
-### 自建 SearXNG 配置与排错
+```json
+{
+  "mcpServers": {
+    "web-tools": {
+      "command": "dsh-web-tools-mcp",
+      "env": {
+        "TAVILY_API_KEY": "tvly-...",
+        "EXA_API_KEY": "...",
+        "SERPER_API_KEY": "...",
+        "WEB_TOOLS_DEFAULT_PROVIDER": "tavily",
+        "WEB_TOOLS_ROUTING_POLICY": "adaptive",
+        "WEB_TOOLS_RETRIEVAL_STRATEGY": "hedged"
+      }
+    }
+  }
+}
+```
 
-使用 Docker 或自托管 SearXNG 时，若提示 `no usable provider` 或返回 403 拒绝访问，请检查以下两项配置：
+如果使用源码方式运行，把 `"command": "dsh-web-tools-mcp"` 换成 `"command": "node", "args": ["/你的路径/dsh-web-tools/bin/mcp-server.js"]` 即可。
 
-1. **必须开启 JSON 格式输出**：SearXNG 默认仅启用了 HTML 输出。编辑 SearXNG 的 `settings.yml` 文件，在 `search.formats` 中增加 `- json`：
-   ```yaml
-   search:
-     formats:
-       - html
-       - json # 必须包含 json，供 API 接口调用
-   ```
-   修改后重启 SearXNG 容器（例如 `docker restart searxng`）生效。
-2. **免 Key 访问**：SearXNG 属于自建免 Key 搜索源，插件面板中无需填写 API Key（留空即可）。在 `Base URL` 中填入你的 SearXNG 实例地址（如 `http://127.0.0.1:8080`），点击「测试搜索」即可验证连通性。
-
-### 缓存与重新安装
-
-若使用本地包或软链接升级遇到缓存问题，可前往 Profile 目录重新安装：
+#### Claude Code 一键添加
 
 ```bash
-cd ~/.dsh/profiles/web && pnpm install
-
+claude mcp add web-tools -- dsh-web-tools-mcp
 ```
-
-Exa 和 Parallel 的余额需要在 Provider 控制台查看；Brave 的配额信息来自实际搜索响应头。配额展示仅用于状态说明，不影响正常检索与降级。
-
-小红书和 Twitter / X 分别使用独立的本地浏览器 Profile。插件不会把原始 Cookie 导出到配置、日志或第三方中转服务；浏览器会按正常登录与访问流程将 Cookie 发送给对应的平台域名。
 
 ---
 
-## 许可
+## 主要功能说明
 
-[MIT](LICENSE) © A3Boy
+### 1. 网页精读 (`web_read`)：读长文不爆上下文
+
+遇到几万字的长文档（比如 RFC 规范、框架官方文档、长篇博客），`web_fetch` 会把整页全塞给模型；而 `web_read` 只在本地做轻量切块和 BM25 关键词相关性打分（不额外调大模型，几毫秒算完）：
+
+- **第 1 步（带着问题找重点）**：调用 `web_read(url, focus: "WAL 检查点怎么触发")`，返回最相关的几段原文 + 整篇文章的章节目录（如 `s0`、`s1`、`s2`）+ 页面指纹 `contentId`。
+- **第 2 步（按章节展开细看）**：如果模型看目录后想通读某一节，再调 `web_read(url, section: "s2", contentId: "...")` 就能把这一节完整读出来；万一网页中途刷新改版了，`contentId` 校验会提醒模型重新拉目录，不会读错行。
+- 如果网页本身很短（默认预算 6,000 字符以内），`web_read` 会直接返回全文，不瞎裁切。
+- 不想启用这个工具时，可以在设置页「连接测试与超时」折叠面板里随时关掉 `web_read` 开关。
+
+### 2. 多源调度与并发模式
+
+在设置页点「编辑」搜索策略，可以按自己的预算和速度要求组合：
+
+**每次怎么发请求（并发检索模式）：**
+- **单源（默认，最省额度）**：先调第一家；报错、超时或 0 结果时再试下一家。
+- **对冲（兼顾速度与额度）**：第一家发出后如果 **1.2 秒**还没回来，同时向第二家发请求；谁先返回就用谁，并立刻取消较慢的那一路。平时快请求只花 1 份额度，遇到卡顿时不用干等。
+- **融合（查资料更全，耗双倍额度）**：同时查两家搜索源，用 RRF 算法把两边结果去重合并。
+
+**先挑哪一家开始查（起始路由策略）：**
+- **顺序**：严格按你排好的列表从上往下试。
+- **轮询 / 随机**：把请求均匀分摊给多个可用源。
+- **自适应**：根据最近 24 小时的成功率和响应耗时自动把稳又快的源排前面。
+- **最快优先 / 最省优先**：按实测平均延迟排，或者优先用免费自建 SearXNG 再用付费 API。
+
+此外，搜索词里的年份/`最新`、`site:github.com`、`-site:csdn.net`、代码/论文主题、按时间/点赞排序等意图，会在本地自动转换成各家 API 自己的原生过滤参数，不额外消耗模型调用。
+
+### 3. 自定义搜索源（支持国内 API 与内网接口）
+
+点击 **「添加自定义搜索源」**，内置了 6 个一键模板，点一下就能填好请求格式和字段映射：
+
+1. **智谱 Web Search (BigModel)**：`open.bigmodel.cn` 标准搜索接口，填 Bearer Key 即用。
+2. **博查 Web Search (Bocha)**：`api.bochaai.com` 联网搜索接口，自带摘要字段映射。
+3. **Serper (Google)**：实时 Google 搜索结果。
+4. **SearXNG**：自建开源元搜索实例。
+5. **Elasticsearch / OpenSearch**：预置 `/_search` 的 `multi_match` JSON 请求体模板。
+6. **Tavily 兼容网关**：兼容标准 Tavily `/search` 协议的中转服务。
+
+如果你的内部接口格式比较特别，切到「自定义 JSON 接口」即可手动指定请求头、JSON 请求体模板（支持 `{{query}}`、`{{maxResults}}`、`{{apiKey}}` 占位符）以及返回结果的字段路径（如 `data.items`）。
+
+**安全边界：**
+- 自定义源的每次直连都会先校验 DNS 并钉死目标 IP、协议和端口，重定向（3xx）直接拒绝，防止 API Key 泄露给第三方或遭受 DNS 重绑定攻击。
+- 访问局域网/本机地址或明文 `http://` 时会弹窗让你显式确认授权；云主机元数据地址（`169.254.169.254` 等）一律硬拦截。
+- 支持读取环境变量代理（`HTTPS_PROXY` / `HTTP_PROXY`）、Windows 系统代理以及 `NO_PROXY` 白名单；局域网授权地址会自动直连，不绕外部代理。
+
+### 4. 小红书与 Twitter / X 本地会话检索
+
+- **免装额外浏览器**：直接通过 CDP 协议复用你电脑上已经装好的 Edge 或 Chrome，使用独立配置目录（`~/.dsh/web-tools/browser-profiles/<platform>`），跟你的日常浏览器互不干扰，Cookie 只留在你本机浏览器目录里。
+- **小红书**：支持按综合、最新、最多点赞/评论/收藏搜索笔记，抓取笔记正文、图片与评论区内容。
+- **Twitter / X**：已登录时走本地浏览器抓取完整推文、原图视频与回复树；未登录或浏览器受限时，单条推文链接会自动尝试公开接口兜底获取正文与基础互动数据。
+
+> [!CAUTION]
+> **再次提醒**：小红书风控对自动化翻页和高频搜索非常敏感，**请务必用小号登录并降低调用频率**，切勿拿主力大号做批量检索。
+
+<p align="center">
+  <img src="https://raw.githubusercontent.com/A3Boy/dsh-web-tools/main/assets/platformSessions.png" width="860" alt="小红书与 Twitter X 本地登录会话管理" />
+</p>
+
+---
+
+## 内置搜索源一览
+
+| 搜索源 | 搜索 (`web_search`) | 抓取 (`web_fetch`) | 主要特点 | 用量展示方式 |
+| :--- | :---: | :---: | :--- | :--- |
+| **[Exa](https://exa.ai)** | 支持 | 支持 | 语义搜索强，适合查技术资料、论文和英文高质量内容 | 跳转官方控制台 |
+| **[Tavily](https://tavily.com)** | 支持 | 支持 | 专为 Agent 设计的搜索与正文提取，支持搜索深度调节 | 官方接口实时同步 |
+| **[Serper](https://serper.dev)** | 支持 | — | Google 搜索结果 + AnswerBox 直接答案卡片，响应快 | 跳转官方控制台 |
+| **[Brave](https://brave.com/search/api/)** | 支持 | — | 优先调 LLM Context 接口拿高密度摘要，支持时效与地区过滤 | 响应头自动同步 |
+| **[Firecrawl](https://firecrawl.dev)** | 支持 | 支持 | 擅长网页转干净 Markdown，支持代码/GitHub 与学术分类 | 官方接口实时同步 |
+| **[Keenable](https://keenable.ai)** | 支持 | 支持 | 支持域名和发布日期范围过滤，自带 `/v1/fetch` 正文提取 | 响应头 + 本地账本 |
+| **[You.com](https://you.com)** | 支持 | 支持 | 返回长片段高亮，支持域名优先加权 | 官方接口实时同步 |
+| **[Jina](https://jina.ai)** | 支持 | 支持 | 支持 ReaderLM-v2 网页转 Markdown | 响应头尽力读取 |
+| **[Parallel](https://parallel.ai)** | 支持 | 支持 | 支持按目标意图引导搜索与域名/时效过滤 | 跳转官方控制台 |
+| **[SearXNG](https://docs.searxng.org)** | 支持 | — | 开源自建、免 API Key、无平台配额限制 | 自建实例无需计费 |
+
+> **网页抓取保底机制**：调用 `web_fetch` 或 `web_read` 时，如果你配了支持抓取的云端源（如 Tavily、Exa、Firecrawl、Keenable）会优先用它；如果没配或者对方抓取失败，会自动回退到插件内置的本地抓取器（基于 Defuddle 提取正文，超 8,000 字自动在开头生成目录）。
+
+---
+
+## MCP 环境变量参考
+
+使用独立 `dsh-web-tools-mcp` 服务时，可通过以下环境变量传入配置（同一个搜索源填多个 Key 用英文逗号 `,` 分隔即可自动轮换）：
+
+| 环境变量 | 说明 | 默认值 |
+| :--- | :--- | :--- |
+| `EXA_API_KEY` / `TAVILY_API_KEY` / `SERPER_API_KEY` / `BRAVE_API_KEY` | 对应搜索源的 API Key | — |
+| `FIRECRAWL_API_KEY` / `KEENABLE_API_KEY` / `YOU_API_KEY` / `JINA_API_KEY` / `PARALLEL_API_KEY` | 对应搜索源的 API Key | — |
+| `SEARXNG_URL` | 自建 SearXNG 实例地址（例如 `http://127.0.0.1:8080`） | — |
+| `WEB_TOOLS_DEFAULT_PROVIDER` | 默认首选搜索源名称 | `exa` |
+| `WEB_TOOLS_ROUTING_POLICY` | 起始路由策略：`ordered` / `round-robin` / `random` / `adaptive` / `fastest` / `cheapest` | `adaptive` |
+| `WEB_TOOLS_RETRIEVAL_STRATEGY` | 并发检索模式：`single` / `hedged` / `fused` | `hedged` |
+| `WEB_TOOLS_TIMEOUT_MS` | 单个搜索源的单次尝试超时（毫秒） | `10000` |
+| `WEB_TOOLS_REQUEST_TIMEOUT_MS` | 单次 MCP 工具调用的总超时上限（毫秒） | `60000` |
+
+---
+
+## 常见问题 (FAQ)
+
+### 1. 自建 SearXNG 报错 403 或者搜不到结果？
+SearXNG 默认只开 HTML 网页输出，没开 JSON 接口。去你的 SearXNG `settings.yml` 里把 `json` 加上，重启容器就行：
+```yaml
+search:
+  formats:
+    - html
+    - json
+```
+然后在插件里填地址（如 `http://127.0.0.1:8080`），API Key 留空。
+
+### 2. 旧版升级上来遇到过 `unapproved authority <host>:0` 是怎么回事？
+这是 `0.3.9` 里的一个传输层 bug：不带显式端口的自定义 HTTPS 地址（比如智谱 `https://open.bigmodel.cn/...`）被底层传成了空端口 `""`，旧代码误当成端口 `0` 拦掉了（手写 `:443` 也没用，URL 解析会自动把默认 `:443` 去掉）。升级到 **v0.5.1** 并重启 DSH 即可彻底解决，不需要改 Key 或调整权限。
+
+### 3. 「智能联网」会不会每轮对话都往上下文里塞重复提示？
+不会。**v0.5.1** 直接检查当前会话对模型可见的消息历史：只要智能联网说明还在上下文里（包括重启恢复历史会话），后续轮次都不会重复追加；只有当上下文压缩把早期消息清掉了，或者你刚从「始终联网 / 关闭联网」切回「智能联网」时，才会补一条。「关闭联网」在连续多轮对话里同样只提示一次。
+
+### 4. 开启对冲或融合模式会不会很费额度？
+- **单源 (`single`)**：正常一次只调 1 家，最省。
+- **对冲 (`hedged`)**：主力源只要在 1.2 秒内正常返回，备选源根本不会启动；只有主力源卡住时才会并发兜底。
+- **融合 (`fused`)**：每次固定同时查 2 家合并结果，消耗双倍额度，适合专门查资料时再开。
+
+### 5. `web_read` 报 `WEB_READ_PAGE_CHANGED` 是什么意思？
+说明模型在分章节读同一个网页的过程中，那个网页刚好在远端更新了内容，原来的章节号可能对不上了。插件拦住这次读取是为了提醒模型重新拉一次最新大纲，避免读串章节。
+
+---
+
+## 本地开发与测试
+
+```bash
+npm install          # 安装依赖
+npm test             # 运行全部单元与集成测试
+npm run typecheck    # TypeScript 类型检查（Host + Client）
+npm run build        # 编译生成 lib/ 产物
+npm run bench:m4     # 运行 web_read 基准评测（详见 bench/m4/RESULTS.md）
+```
+
+## 许可证
+
+[MIT](LICENSE) © [A3Boy](https://github.com/A3Boy)

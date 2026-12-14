@@ -11,11 +11,8 @@
  * listeners): every agent-scoped listener is registered on that agent's scope
  * context inside `agent/created`, so `@deepseek-ai/dsh-scope` dispatches only
  * the matching agent's events to it.
- *   - `agent/pre-step` (waterfall): freeze the per-turn flag and, on step 1,
- *     inject one plugin-source UserMessage (official `createUserMessage`).
- *     A `required` turn restates the obligation every turn; `auto` and `off`
- *     announce once per session and again only after a mode change or a
- *     rebuilt transcript (`agent/created` with source `clear` / `compact`).
+ *   - `agent/pre-step` (waterfall): freeze the per-turn flag and inject one
+ *     plugin-source UserMessage (official `createUserMessage`) on step 1.
  *   - `tools/result` (emit): receipt that a web_search or web_fetch ran.
  *     Completion — even a total provider failure — counts as "tried"; that is
  *     the requirement.
@@ -66,26 +63,17 @@ export declare const REQUIRED_SEARCH_CORRECTION_TEXT = "Web Search is required f
  */
 export declare class SearchModeRuntime {
     private readonly modes;
+    private readonly explicitModes;
     private readonly turns;
-    private readonly announced;
     private readonly searchAvailable;
     constructor(searchAvailable?: () => boolean);
     getMode(sessionId: string): SearchMode;
     setMode(sessionId: string, mode: SearchMode): void;
     /**
-     * The mode whose one-shot notice was already injected into this session, or
-     * undefined when nothing has been announced yet. Drives
-     * {@link shouldAnnounceMode} so a standing state is not restated every turn.
+     * Seed the session's mode from durable session history when an agent is
+     * created/resumed, unless the user already set a mode explicitly in memory.
      */
-    announcedMode(sessionId: string): SearchMode | undefined;
-    /** Record that this session's transcript now carries the mode's notice. */
-    markAnnounced(sessionId: string, mode: SearchMode): void;
-    /**
-     * Forget what was announced so the next turn restates the policy. Called when
-     * the transcript is rebuilt (`clear` / `compact`): the earlier notice may no
-     * longer be in the model's context.
-     */
-    resetAnnouncement(sessionId: string): void;
+    restoreModeIfUnset(sessionId: string, mode: SearchMode | undefined): void;
     /** True when this session has web search switched OFF. */
     isOff(sessionId: string): boolean;
     /** Whether a usable search provider currently exists (drives `available`). */
@@ -108,17 +96,6 @@ export declare class SearchModeRuntime {
      */
     markFetchResult(sessionId: string, succeeded: boolean): void;
     getTurn(sessionId: string): TurnState | undefined;
-    /**
-     * Drop the per-turn bookkeeping when an agent leaves the registry.
-     *
-     * The MODE deliberately survives. It is a session-level preference, and the
-     * host rebuilds the agent on every compaction (`agent/created` with source
-     * `compact`): wiping the mode on disposal made 始终联网 / 关闭联网 silently
-     * fall back to 智能联网 after each compaction. The announcement marker also
-     * survives here — {@link resetAnnouncement} is what clears it, driven by the
-     * rebuild source rather than by disposal.
-     */
-    clearTurnState(sessionId: string): void;
     /** Drop every state for a disposed agent/session. */
     clear(sessionId: string): void;
     view(sessionId: string): SearchModeView;
@@ -151,7 +128,7 @@ export interface SearchModeMessages {
 /** One-shot notice injected on step 1 of an `off` turn. */
 export declare const SEARCH_DISABLED_TEXT = "Web search is switched OFF for this session. Do not call web_search or web_fetch; answer from the context you already have. If a question truly requires fresh web data, say what could not be verified.";
 /**
- * One-shot policy injected on step 1 of an `auto` turn.
+ * Policy injected on the first `auto` turn and when returning to `auto`.
  *
  * Auto used to inject NOTHING, and the observed result was that the model never
  * reached for the tools: DSH's own tool-web guidance only covers how to treat a
@@ -171,53 +148,22 @@ export declare const SEARCH_AUTO_TEXT = "Web search is available but not require
  */
 export declare function createSearchModeMessages(createUserMessage: (input: unknown) => unknown, platformsEnabled?: () => boolean): SearchModeMessages;
 /**
- * Decide which pre-step Search Mode message (if any) to inject for one step.
- * Pure and one-shot: ONLY step 1 injects — the research policy (required
- * turns), the optional-use criterion (auto turns), or the "switched off" notice
- * (off turns). Later steps inject NOTHING: the web tool result(s) are the
- * freshest context, and enforcement happens at the tool gate, not by
- * re-reminding the model every step.
- * @returns undefined (no injection) outside step 1 or without a turn state.
+ * Inspect effective session history (newest-first) and return the last active
+ * Search Mode policy visible to the model, or `undefined` if none is present
+ * (e.g. fresh session or removed by context compaction).
  */
-export declare function searchModeStepMessage(state: TurnState | undefined, step: number, messages: SearchModeMessages): unknown | undefined;
+export declare function deriveModeFromHistory(history: readonly unknown[]): SearchMode | undefined;
 /**
- * Whether this turn must restate the mode.
- *
- * `required` is a per-turn obligation — "this turn must research" is true of
- * the CURRENT turn only, so the previous turn's copy is stale and must be
- * superseded. `auto` and `off` are standing states: the criterion or the
- * "switched off" notice describes how the session behaves, not what this turn
- * must do, so stating it once is enough until the mode changes or the
- * transcript is rebuilt.
- *
- * Restating a standing state every turn is what issue #17 reported: the
- * injected message is a real UserMessage that stays in the transcript, so a
- * 30-turn session used to carry 30 copies and re-sent every one of them on
- * every request.
- * @param mode - the mode frozen for this turn.
- * @param announced - the mode already announced in this session, if any.
+ * Decide which Search Mode message (if any) to inject before a model step:
+ *  - `required`: step 1 of every required turn (turn-scoped obligation).
+ *  - `off`: step 1 when entering `off` or after compaction removes the notice,
+ *    avoiding duplicate notices across consecutive `off` turns.
+ *  - `auto`: once while visible in effective model history (reused across turns
+ *    and session resume; restored if compaction removes it or after leaving
+ *    `required`/`off`).
  */
-export declare function shouldAnnounceMode(mode: SearchMode, announced: SearchMode | undefined): boolean;
-/** The message to inject plus the mode it announces. */
-export interface SearchModeAnnouncement {
-    message: unknown;
-    mode: SearchMode;
-}
-/**
- * Decide the pre-step injection for one step under the announcement policy.
- * Combines {@link searchModeStepMessage} (which text) with
- * {@link shouldAnnounceMode} (whether to say it again) so the host can record
- * exactly what it injected.
- * @returns undefined when this step injects nothing.
- */
-export declare function searchModeAnnouncement(state: TurnState | undefined, step: number, messages: SearchModeMessages, announced: SearchMode | undefined): SearchModeAnnouncement | undefined;
-/**
- * Why a session lifecycle began; mirrors DSH's `SessionStartSource`
- * (`agent/created` payload). `clear` and `compact` rebuild the transcript, so
- * a notice injected earlier is no longer guaranteed to be in context.
- */
-export type SessionStartSource = "startup" | "resume" | "clear" | "compact";
-/** The two model-facing web tools this plugin owns the policy for. */
+export declare function searchModeStepMessage(state: TurnState | undefined, step: number, messages: SearchModeMessages, history?: readonly unknown[]): unknown | undefined;
+/** The model-facing web tools this plugin owns the policy for. */
 export declare const WEB_TOOL_NAMES: readonly string[];
 /** Denial reason shown to the model when it calls a web tool while OFF. */
 export declare const WEB_DISABLED_DENIAL = "Web search is switched OFF for this session, so this tool call was denied. Answer from the existing context and state what could not be verified.";
